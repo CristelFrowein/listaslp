@@ -133,3 +133,220 @@ td strong{font-weight:700}
   display: block;
   color: var(--muted);
 }
+
+
+:root[data-theme="dark"] {
+  color-scheme: dark;
+  --night-bg: #111522;
+  --night-card: #1b2234;
+  --night-raised: #252f46;
+  --night-line: #3a4661;
+  --night-text: #edf0fa;
+  --muted: #b2bdd5;
+}
+
+:root[data-theme="dark"] :is(body, main, .login-page, .layout) {
+  background: var(--night-bg);
+  color: var(--night-text);
+}
+
+:root[data-theme="dark"] :is(.side, .topbar, .card, .metric, .ratebar, table) {
+  background: var(--night-card);
+  border-color: var(--night-line);
+  color: var(--night-text);
+}
+
+:root[data-theme="dark"] :is(h1, h2, h3, td, .metric strong, .identity strong) {
+  color: var(--night-text);
+}
+
+:root[data-theme="dark"] :is(.filters, .pagination, .card-heading, td, th) {
+  border-color: var(--night-line);
+}
+
+:root[data-theme="dark"] :is(th, .pill, .metric-icon, .search,
+  input:not([type="checkbox"]), select, textarea, button.secondary, tbody tr:hover) {
+  background: var(--night-raised);
+  border-color: var(--night-line);
+  color: var(--night-text);
+}
+
+:root[data-theme="dark"] :is(small, .page-title p, .card-heading p, .none) {
+  color: var(--muted);
+}
+
+:root[data-theme="dark"] :is(button.bare, a, .eyebrow) {
+  color: #c1b1ff;
+}
+
+:root[data-theme="dark"] .notice.bad {
+  background: #41212e;
+  border-color: #813d52;
+  color: #ffd0db;
+}
+
+.theme-toggle {
+  white-space: nowrap;
+}
+
+.login-card > .theme-toggle {
+  margin: 0 20px 12px;
+}
+
+@media (max-width: 600px) {
+  .topbar {
+    height: auto;
+    min-height: 47px;
+    flex-wrap: wrap;
+    gap: 6px 10px;
+    padding-block: 6px;
+  }
+}
+
+.catalog-card {
+  min-width: 0;
+}
+
+.catalog-card > .bulk-actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 10px 16px;
+  padding: 6px 20px 16px;
+}
+
+.bulk-actions > span {
+  color: var(--muted);
+  font-size: 13px;
+}
+
+.bulk-actions > button,
+.page-title > .toolbar > button {
+  min-height: 44px;
+  max-width: 100%;
+  padding-inline: 16px;
+  text-align: center;
+  white-space: normal;
+}
+
+.bulk-actions > .danger {
+  margin-inline-start: auto;
+  background: #a82d43;
+  border-color: #a82d43;
+  color: #fff;
+}
+
+.page-title > .toolbar {
+  gap: 10px 12px;
+}
+
+@media (max-width: 600px) {
+  .catalog-card > .bulk-actions {
+    align-items: stretch;
+    flex-direction: column;
+    padding: 4px 16px 14px;
+  }
+
+  .bulk-actions > .danger {
+    margin-inline-start: 0;
+  }
+}
+
+@media (max-width: 460px) {
+  .page-title > .toolbar > button {
+    flex: 1 1 100%;
+  }
+}
+
+.login-page {
+  padding: clamp(16px, 5vw, 48px);
+  background: radial-gradient(ellipse at 50% 20%, #ebe8ff, transparent 58%), #f5f6fa;
+}
+
+:root[data-theme="dark"] .login-page {
+  background: radial-gradient(ellipse at 50% 20%, #26254a, transparent 58%), #111522;
+}
+
+.login-card {
+  width: min(100%, 440px);
+  display: grid;
+  gap: 20px;
+  padding: clamp(20px, 6vw, 34px);
+  border-radius: 20px;
+  box-shadow: 0 18px 50px #17133120;
+}
+
+:root[data-theme="dark"] .login-card {
+  box-shadow: 0 20px 55px #0005;
+}
+
+.login-card > .card-heading {
+  justify-content: center;
+  flex-wrap: wrap;
+  gap: 12px;
+  padding: 0;
+}
+
+.login-card h1 {
+  font: 800 clamp(25px, 5vw, 30px)/1.15 "Manrope", system-ui, sans-serif;
+  letter-spacing: -.04em;
+  text-align: center;
+}
+
+.login-card > .theme-toggle {
+  justify-self: center;
+  min-height: 44px;
+  margin: 0;
+  font-size: 13px;
+}
+
+.login-card > :is(.stacked, .login-message) {
+  padding: 0;
+}
+
+.login-card > .stacked {
+  gap: 14px;
+}
+
+.login-card label {
+  color: inherit;
+}
+
+.login-card .stacked button,
+.login-card input {
+  min-height: 44px;
+}
+
+.login-card [role="status"] {
+  display: grid;
+  justify-items: center;
+  gap: 12px;
+  padding: 12px 0;
+  text-align: center;
+  font-weight: 600;
+}
+
+.login-card [role="status"]::before {
+  content: "";
+  width: 30px;
+  height: 30px;
+  border: 3px solid var(--line);
+  border-top-color: #6956d0;
+  border-radius: 50%;
+  animation: lp-login-spin .8s linear infinite;
+}
+
+:root[data-theme="dark"] .login-card [role="status"]::before {
+  border-color: var(--night-line);
+  border-top-color: #a8a2ff;
+}
+
+@keyframes lp-login-spin {
+  to { transform: rotate(1turn); }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .login-card [role="status"]::before {
+    animation: none;
+  }
+}

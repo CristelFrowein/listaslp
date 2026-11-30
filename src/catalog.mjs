@@ -167,7 +167,10 @@ export function normalizeCosts(rows) {
   const positive = new Set();
   const zeros = new Map();
 
-  for (const row of rows) {
+  for (const source of rows) {
+    const row = key(source.provider) === "nella"
+      ? { ...source, provider: "Nella" }
+      : source;
     const quality = qualityName(row.quality);
     const { currency, value } = supplierCost(row);
     const offer = offerKey({ ...row, quality });
@@ -197,18 +200,106 @@ export function normalizeCosts(rows) {
   return [...winners.values(), ...zeroCosts];
 }
 
+function importModelId(row) {
+  const category = locationKey(row.category);
+  let model = productKey(row.name);
+
+  if (category === "modulos") {
+    model = model
+      .replace(/^modulos?\s+/, "")
+      .replace(/^moto\s+/, "motorola ")
+      .replace(/^motorola\s+moto\s+/, "motorola ");
+  }
+
+  return JSON.stringify([category, model]);
+}
+
+const moduleColor = /\b(?:NEGRO|BLANCO|DORADO|PLATEADO|ROSA|AZUL|VERDE|GRIS|VIOLETA)\b/g;
+
+function sameQualityWithMissingColor(saved, incoming) {
+  const savedHasColor = Boolean(saved.match(moduleColor));
+  const incomingHasColor = Boolean(incoming.match(moduleColor));
+
+  return savedHasColor !== incomingHasColor &&
+    clean(saved.replace(moduleColor, "")) === clean(incoming.replace(moduleColor, ""));
+}
+
 export function mergeCosts(current, incoming) {
-  const replaced = new Set(incoming.map(offerKey));
-  const images = new Map(
-    current.filter(row => row.img).map(row => [offerKey(row), row.img])
-  );
+  const models = new Map();
+  const providerLabels = new Map();
+  const images = new Map();
+
+  for (const row of [...current, ...incoming]) {
+    const id = key(row.provider);
+    if (!providerLabels.has(id)) {
+      providerLabels.set(id, id === "nella" ? "Nella" : clean(row.provider));
+    }
+  }
+
+  for (const row of current) {
+    const id = importModelId(row);
+    if (!models.has(id)) models.set(id, []);
+    models.get(id).push(row);
+    if (row.img) images.set(offerKey(row), row.img);
+  }
+
+  const replaced = new Set();
+
+  const updates = incoming.map(row => {
+    const providerId = key(row.provider);
+    const provider = providerLabels.get(providerId);
+    const category = locationKey(row.category);
+    const subcategory = locationKey(row.subcategory);
+    const quality = qualityName(row.quality);
+    const incomingOffer = offerKey(row);
+
+    const candidates = (models.get(importModelId(row)) ?? []).filter(saved => {
+      const savedSubcategory = locationKey(saved.subcategory);
+      return !subcategory || !savedSubcategory || subcategory === savedSubcategory;
+    });
+
+    const supplierRows = candidates.filter(saved => key(saved.provider) === providerId);
+    const exact = supplierRows.filter(saved => qualityName(saved.quality) === quality);
+    const matches = exact.length || category !== "modulos"
+      ? exact
+      : supplierRows.filter(saved =>
+          sameQualityWithMissingColor(qualityName(saved.quality), quality)
+        );
+
+    const matchingOffers = new Set(matches.map(saved => offerKey(saved)));
+    const target = matchingOffers.size === 1
+      ? matches[0]
+      : exact.find(saved => offerKey(saved) === incomingOffer);
+
+    replaced.add(incomingOffer);
+
+    if (target) {
+      const targetOffer = offerKey(target);
+      replaced.add(targetOffer);
+
+      return {
+        ...row,
+        provider,
+        name: target.name,
+        quality: target.quality,
+        category: target.category,
+        subcategory: target.subcategory || row.subcategory,
+        img: row.img || images.get(targetOffer) || "",
+      };
+    }
+
+    const names = [...new Set(candidates.map(saved => saved.name))];
+    return {
+      ...row,
+      provider,
+      name: names.length === 1 ? names[0] : row.name,
+      img: row.img || images.get(incomingOffer) || "",
+    };
+  });
 
   return normalizeCosts([
     ...current.filter(row => !replaced.has(offerKey(row))),
-    ...incoming.map(row => ({
-      ...row,
-      img: row.img || images.get(offerKey(row)) || "",
-    })),
+    ...updates,
   ]);
 }
 
@@ -292,4 +383,14 @@ export function buildExport(rows, suppliers, rates, destination) {
   }
 
   return { rows: sorted, missing: [...missing].sort(), discarded: rows.length - sorted.length };
+}
+
+export function removeCosts(current, selected) {
+  const rowKey = row => JSON.stringify([
+    offerKey(row),
+    supplierCost(row).currency,
+  ]);
+
+  const selectedKeys = new Set(selected.map(rowKey));
+  return current.filter(row => !selectedKeys.has(rowKey(row)));
 }

@@ -1,6 +1,10 @@
+import lpListasLogo from "./assets/lp-listas.svg";
 import React, { useEffect, useMemo, useState } from "react";
 import { createRoot } from "react-dom/client";
-import { buildExport, calculateCatalogPrice, initialCatalog, key, locationKey, mergeCosts, money, noStock, quotes } from "./catalog.mjs";
+import {
+  buildExport, calculateCatalogPrice, initialCatalog, key, locationKey,
+  mergeCosts, money, noStock, quotes, removeCosts,
+} from "./catalog.mjs";
 import { downloadExport } from "./sheets.mjs";
 import { connectFirebase, loadFirebaseSettings, localCatalog } from "./persistence.mjs";
 import { fetchRates } from "./remote.mjs";
@@ -42,6 +46,7 @@ const menus = [
   ["export", "export", "Exportar módulos"],
   ["product-export", "export", "Exportar otros productos"],
 ];
+
 const dollars = new Intl.NumberFormat("es-AR", { maximumFractionDigits: 4 });
 const collate = (a, b) => a.localeCompare(b, "es", { numeric: true });
 const brands = [
@@ -82,28 +87,61 @@ function Empty({ onImport }) {
   );
 }
 
-function Catalog({ catalog, rates, onImport, onExport, onSuppliers }) {
+function Catalog({ catalog, rates, onImport, onExport, onSuppliers, onDelete, saving }) {
   const [search, setSearch] = useState("");
   const [provider, setProvider] = useState("");
   const [brand, setBrand] = useState("");
   const [page, setPage] = useState(1);
   const [mode, setMode] = useState("all");
+  const [selection, setSelection] = useState(() => new Set());
 
   const unique = new Set(catalog.costs.map(row => key(row.name))).size;
   const providers = [...new Set(catalog.costs.map(row => row.provider))].sort(collate);
   const availableBrands = [...new Set(catalog.costs.map(row => brandOf(row.name)))].sort(collate);
+  const activeProvider = providers.includes(provider) ? provider : "";
+  const activeBrand = availableBrands.includes(brand) ? brand : "";
   const unavailable = row => noStock(row.stock) || (row.usd ?? row.ars ?? 0) === 0;
   const pending = catalog.costs.filter(unavailable).length;
   const matches = catalog.costs.filter(row =>
-    (!provider || row.provider === provider) &&
-    (!brand || brandOf(row.name) === brand) &&
+    (!activeProvider || row.provider === activeProvider) &&
+    (!activeBrand || brandOf(row.name) === activeBrand) &&
     (!search || key(row.name + " " + row.quality + " " + row.provider).includes(key(search))) &&
     (mode === "all" || unavailable(row))
   ).sort((a, b) => collate(a.name, b.name) || collate(a.provider, b.provider));
 
+  const selectedRows = matches.filter(row => selection.has(row));
+  const selectedCount = selectedRows.length.toLocaleString("es-AR");
+  const allFilteredSelected = matches.length > 0 && selectedRows.length === matches.length;
   const perPage = 25;
   const total = Math.max(1, Math.ceil(matches.length / perPage));
   const active = Math.min(page, total);
+
+  function changeFilter(setFilter, value) {
+    setFilter(value);
+    setPage(1);
+    setSelection(new Set());
+  }
+
+  function toggleRow(row) {
+    setSelection(previous => {
+      const next = new Set(previous);
+      if (next.has(row)) next.delete(row);
+      else next.add(row);
+      return next;
+    });
+  }
+
+  async function deleteSelection() {
+    if (saving || selectedRows.length === 0) return;
+
+    const subject = selectedRows.length === 1 ? "1 fila" : `${selectedCount} filas`;
+    if (!window.confirm(`¿Eliminar ${subject} del catálogo de costos?`)) return;
+
+    if (await onDelete(selectedRows)) {
+      setSelection(new Set());
+      setPage(1);
+    }
+  }
 
   return (
     <div className="screen">
@@ -115,7 +153,7 @@ function Catalog({ catalog, rates, onImport, onExport, onSuppliers }) {
         </div>
         <div className="toolbar">
           <button className="secondary" onClick={onExport}><Icon name="export" size={17} /> Exportar a LP</button>
-          <button onClick={onImport}><Icon name="import" size={17} /> Importar lista</button>
+          <button disabled={saving} onClick={onImport}><Icon name="import" size={17} /> Importar lista</button>
         </div>
       </div>
 
@@ -138,29 +176,49 @@ function Catalog({ catalog, rates, onImport, onExport, onSuppliers }) {
           <div className="filters">
             <div className="search">
               <Icon name="search" size={17} />
-              <input aria-label="Buscar nombre o calidad" placeholder="Buscar nombre, calidad o proveedor"
-                value={search} onChange={event => { setSearch(event.target.value); setPage(1); }} />
+              <input aria-label="Buscar nombre, calidad o proveedor" placeholder="Buscar nombre, calidad o proveedor"
+                value={search} onChange={event => changeFilter(setSearch, event.target.value)} />
             </div>
-            <select aria-label="Filtrar proveedor" value={provider}
-              onChange={event => { setProvider(event.target.value); setPage(1); }}>
+            <select aria-label="Filtrar proveedor" value={activeProvider}
+              onChange={event => changeFilter(setProvider, event.target.value)}>
               <option value="">Todos los proveedores</option>
               {providers.map(value => <option key={value}>{value}</option>)}
             </select>
-            <select aria-label="Filtrar marca" value={brand}
-              onChange={event => { setBrand(event.target.value); setPage(1); }}>
+            <select aria-label="Filtrar marca" value={activeBrand}
+              onChange={event => changeFilter(setBrand, event.target.value)}>
               <option value="">Todas las marcas</option>
               {availableBrands.map(value => <option key={value}>{value}</option>)}
             </select>
             <select aria-label="Filtrar costos" value={mode}
-              onChange={event => { setMode(event.target.value); setPage(1); }}>
+              onChange={event => changeFilter(setMode, event.target.value)}>
               <option value="all">Todos los costos</option>
               <option value="zero">Con costo 0</option>
             </select>
           </div>
+
+          <div className="bulk-actions">
+            <button type="button" className="secondary" disabled={saving || matches.length === 0}
+              onClick={() => setSelection(allFilteredSelected ? new Set() : new Set(matches))}>
+              {allFilteredSelected ? "Quitar selección" : "Seleccionar todo lo filtrado"}
+            </button>
+            <span aria-live="polite">
+              {selectedRows.length === 1 ? "1 fila seleccionada" : `${selectedCount} filas seleccionadas`}
+            </span>
+            <button type="button" className="danger" disabled={saving || selectedRows.length === 0}
+              onClick={deleteSelection}>
+              {saving ? "Guardando…" : "Eliminar selección"}
+            </button>
+          </div>
+
           <div className="table-scroll">
             <table>
-              <thead><tr>{["Nombre", "Calidad", "Proveedor", "Precio de costo", "Cálculo", "Precio +30%", "Stock"]
-                .map(heading => <th key={heading}>{heading}</th>)}</tr></thead>
+              <thead>
+                <tr>
+                  <th scope="col">Elegir</th>
+                  {["Nombre", "Calidad", "Proveedor", "Precio de costo", "Cálculo", "Precio +30%", "Stock"]
+                    .map(heading => <th key={heading} scope="col">{heading}</th>)}
+                </tr>
+              </thead>
               <tbody>
                 {matches.slice((active - 1) * perPage, active * perPage).map((row, index) => {
                   const { currency, value, rate, price } = calculateCatalogPrice(row, catalog.suppliers, rates);
@@ -168,6 +226,16 @@ function Catalog({ catalog, rates, onImport, onExport, onSuppliers }) {
                   const rateLabel = quotes[catalog.suppliers[key(row.provider)]?.type];
                   return (
                     <tr key={index}>
+                      <td>
+                        <input
+                          type="checkbox"
+                          className="catalog-check"
+                          aria-label={["Seleccionar " + row.name, row.quality, row.provider, currency].filter(Boolean).join(", ")}
+                          checked={selection.has(row)}
+                          disabled={saving}
+                          onChange={() => toggleRow(row)}
+                        />
+                      </td>
                       <td><strong>{row.name}</strong></td>
                       <td>{row.quality || "—"}</td>
                       <td>{row.provider}</td>
@@ -521,14 +589,28 @@ function SignIn({ api }) {
   );
 }
 
-function AccessScreen({ children }) {
+const themeKey = "lp-listas-theme";
+
+function readTheme() {
+  try {
+    const saved = window.localStorage.getItem(themeKey);
+    if (saved === "dark" || saved === "light") return saved;
+  } catch {
+    // Si el navegador bloquea el almacenamiento, se usa su preferencia de color.
+  }
+
+  return window.matchMedia("(prefers-color-scheme: dark)").matches ? "dark" : "light";
+}
+
+function AccessScreen({ children, themeToggle }) {
   return (
     <main className="login-page">
       <section className="card login-card" aria-labelledby="access-title">
         <div className="card-heading">
-          <span className="logomark"><Icon name="layers" size={23} /></span>
+          <img className="lp-listas-logo" src={lpListasLogo} alt="" width={40} height={40} style={{ flexShrink: 0, display: "block" }} />
           <h1 id="access-title">LP Listas</h1>
         </div>
+        {themeToggle}
         {children}
       </section>
     </main>
@@ -538,6 +620,27 @@ function AccessScreen({ children }) {
 function App() {
   const [session, setSession] = useState(null);
   const [error, setError] = useState("");
+  const [theme, setTheme] = useState(readTheme);
+
+  useEffect(() => {
+    document.documentElement.dataset.theme = theme;
+  }, [theme]);
+
+  function toggleTheme() {
+    const next = theme === "dark" ? "light" : "dark";
+    setTheme(next);
+    try {
+      window.localStorage.setItem(themeKey, next);
+    } catch {
+      // El tema se aplica durante la sesión aunque no se pueda guardar.
+    }
+  }
+
+  const themeToggle = (
+    <button type="button" className="secondary theme-toggle" onClick={toggleTheme}>
+      {theme === "dark" ? "Modo claro" : "Modo nocturno"}
+    </button>
+  );
 
   useEffect(() => {
     if (!authConfig) return;
@@ -562,11 +665,11 @@ function App() {
   }, []);
 
   if (session?.user && !error) {
-    return <Workspace key={session.user.uid} api={session.api} user={session.user} />;
+    return <Workspace key={session.user.uid} api={session.api} user={session.user} themeToggle={themeToggle} />;
   }
 
   return (
-    <AccessScreen>
+    <AccessScreen themeToggle={themeToggle}>
       {!authConfig ? (
         <p className="login-message" role="alert">Falta configurar Firebase para habilitar el inicio de sesión.</p>
       ) : error ? (
@@ -580,7 +683,7 @@ function App() {
   );
 }
 
-function Workspace({ api, user }) {
+function Workspace({ api, user, themeToggle }) {
   const [screen, setScreen] = useState("catalog");
   const [catalog, setCatalog] = useState(null);
   const [loadError, setLoadError] = useState("");
@@ -639,7 +742,6 @@ function Workspace({ api, user }) {
     setScreen("import");
   }
 
-
   async function refresh() {
     setRateStatus(previous => ({ ...previous, loading: true, error: "" }));
     try {
@@ -662,12 +764,12 @@ function Workspace({ api, user }) {
     return () => { active = false; };
   }, [api, user.uid, loadAttempt]);
 
-  async function persist(next, costsChanged) {
+  async function persist(next, costsChanged, successMessage) {
     if (pending || !catalog) return false;
     setPending(true);
     try {
       setCatalog(await api.save(user.uid, next, catalog.revision, costsChanged));
-      notify(costsChanged ? "Costos guardados." : "Configuración guardada.");
+      notify(successMessage ?? (costsChanged ? "Costos guardados." : "Configuración guardada."));
       return true;
     } catch (error) {
       notify(displayError(error), true);
@@ -675,6 +777,18 @@ function Workspace({ api, user }) {
     } finally {
       setPending(false);
     }
+  }
+
+  function deleteCosts(rows) {
+    const costs = removeCosts(catalog.costs, rows);
+    const removed = catalog.costs.length - costs.length;
+    if (!removed) return false;
+
+    const message = removed === 1
+      ? "Se eliminó 1 fila del catálogo."
+      : `Se eliminaron ${removed.toLocaleString("es-AR")} filas del catálogo.`;
+
+    return persist({ ...catalog, costs }, true, message);
   }
 
   function reloadCatalog() {
@@ -689,7 +803,7 @@ function Workspace({ api, user }) {
 
   if (!catalog) {
     return (
-      <AccessScreen>
+      <AccessScreen themeToggle={themeToggle}>
         <section className="stacked">
           {loadError ? (
             <><p role="alert">{loadError}</p><button onClick={reloadCatalog}>Reintentar</button></>
@@ -705,7 +819,7 @@ function Workspace({ api, user }) {
     <div className="layout">
       <aside className="side">
         <button className="identity" onClick={() => setScreen("catalog")}>
-          <span className="logomark"><Icon name="layers" size={23} /></span>
+          <img className="lp-listas-logo" src={lpListasLogo} alt="" width={40} height={40} style={{ flexShrink: 0, display: "block" }} />
           <span><strong>LP Listas</strong><small>LP Computación</small></span>
         </button>
         <nav aria-label="Menú principal">
@@ -727,12 +841,20 @@ function Workspace({ api, user }) {
       <main>
         <header className="topbar">
           <span>Área de trabajo <b>/</b> {menus.find(item => item[0] === screen)?.[2] || "Mi cuenta"}</span>
+          {themeToggle}
           <span className="top-status"><i />Firebase conectado</span>
         </header>
 
         {screen === "catalog" && (
-          <Catalog catalog={catalog} rates={rates} onImport={() => openImport()}
-            onExport={() => setScreen("export")} onSuppliers={() => setScreen("suppliers")} />
+          <Catalog
+            catalog={catalog}
+            rates={rates}
+            saving={pending}
+            onImport={() => openImport()}
+            onExport={() => setScreen("export")}
+            onSuppliers={() => setScreen("suppliers")}
+            onDelete={deleteCosts}
+          />
         )}
         {screen === "import" && (
           <Import productsMode={productsMode} pending={pending} onSave={async rows => {

@@ -1,0 +1,872 @@
+diff --git a/.env.example b/.env.example
+new file mode 100644
+index 0000000..0f8be54
+--- /dev/null
++++ b/.env.example
+@@ -0,0 +1,4 @@
++VITE_FIREBASE_API_KEY=
++VITE_FIREBASE_AUTH_DOMAIN=
++VITE_FIREBASE_PROJECT_ID=
++VITE_FIREBASE_APP_ID=
+diff --git a/README.md b/README.md
+index 8e44296..0ca3407 100644
+--- a/README.md
++++ b/README.md
+@@ -1,26 +1,30 @@
+ # LP Listas
+ 
+-App React para preparar listas de costos de proveedores y exportar a LP Computación.
++App de uso interno para guardar costos de proveedores y preparar planillas para LP Computación.
+ 
+ ## Arranque local
+ 
+-Usá Node.js 20.19+ o 22.12+. Ejecutá `npm ci` y `npm run dev`. Abrí la URL que imprime la terminal. `npm test` ejecuta los casos de precios, importación y formato LP.
++Usá Node.js 22.12 o posterior. Copiá `.env.example` a `.env.local` y completá los cuatro valores de la configuración pública de la app web de Firebase. Ejecutá `npm ci`, `npm test` y `npm run dev`.
+ 
+-## Firebase separado
++## Firebase
+ 
+-1. Creá un proyecto nuevo en Firebase Console y registrá una aplicación web.
+-2. Creá Firestore en modo producción. En Authentication habilitá Correo electrónico/contraseña y creá tu usuario.
+-3. Configurá `firebase use --add` seleccionando ese proyecto. Publicá reglas e índices con `firebase deploy --only firestore --project ID_DEL_PROYECTO_NUEVO`. Podés instalar Firebase CLI o usar `npx firebase-tools`. Verificá el ID antes de publicar.
+-4. Si hace falta, agregá el dominio de LP Listas a Authentication → Configuración → Dominios autorizados.
+-5. En Firebase dentro de LP Listas, pegá el JSON público de la aplicación web con `apiKey`, `authDomain`, `projectId` y `appId`. Iniciá sesión y cargá la base desde Importar lista.
++1. Creá un proyecto separado para LP Listas y registrá una aplicación web.
++2. Creá Firestore en modo producción. En Authentication, habilitá **Correo electrónico/contraseña** y creá el usuario desde la consola.
++3. Publicá las reglas y los índices de este proyecto con `npx firebase-tools deploy --only firestore --project ID_DE_LP_LISTAS`.
++4. Verificá en Authentication → Configuración → Dominios autorizados que estén los dominios donde uses LP Listas.
+ 
+-Cada usuario accede a su catálogo por UID. El modo local usa el almacenamiento del navegador. Para pasar al nuevo proyecto, volvé a cargar el Excel base con la sesión iniciada. Nunca pegues un archivo de cuenta de servicio en la app.
++Ingresá con ese usuario. Los costos y cotizaciones configuradas por proveedor se guardan en Firestore y cada cuenta accede a sus propios datos. La base de referencia de LP Computación y las decisiones de coincidencia se guardan en ese navegador para la cuenta. Podés volver a importar la base de referencia desde el Excel.
+ 
+-## Planillas
++Si el catálogo anterior estaba guardado en el navegador y seguís usando el mismo dominio, abrí **Mi cuenta → Copiar los costos de este navegador a mi catálogo** cuando el catálogo remoto sea nuevo. Si cambiás de dominio, volvé a importar las planillas de costos desde el nuevo sitio.
+ 
+-- Usá .xlsx o un Google Sheets público. Enlaces directos de otros sitios requieren que ese servidor permita la descarga desde el navegador. Las planillas privadas se pueden descargar como .xlsx desde la cuenta autorizada y subir como archivo.
+-- Para listas sin títulos reconocibles, elegí pestaña, fila de encabezados y mapeo. Elegí proveedor y moneda para un costo genérico.
+-- Una actualización reemplaza las coincidencias por proveedor, nombre, calidad y ubicación. Las filas ausentes del Excel nuevo conservan el último costo guardado. Si una fila dice sin stock, se guarda costo 0.
+-- Si hay costo en USD, se usa ese importe. Por debajo de $10.000 de costo en ARS, un módulo queda a $12.000. Desde $10.000 en ARS se aplica costo × 1,30. En USD se aplica costo × cotización de venta × 1,30. Para las otras categorías se aplica costo × 1,30 en ARS. Se redondea a centavos. El costo 0 da precio 0.
+-- Las cotizaciones de venta se cargan desde DolarApi. En Proveedores podés asignar oficial, blue, MEP, CCL, mayorista, cripto, tarjeta o un valor manual. Comercial Antártica empieza en oficial por su lista. La exportación pide resolver las cotizaciones faltantes.
+-- El Excel exportado usa `nombre | categoria | subcategoria | precio | img | calidades`. Cada modelo y calidad equivalente conserva el precio final en ARS más alto de los proveedores. Un modelo puede tener varias filas con igual nombre para que LP agrupe sus calidades.
++## GitHub y Vercel
++
++Subí el código fuente a GitHub y elegí **Add New → Project** en Vercel para importar el repo. El proyecto usa Vite con `npx vite build` y salida en `dist`. Agregá las cuatro variables `VITE_FIREBASE_*` de `.env.example` en Vercel antes del primer deploy. Si las agregás después, volvé a desplegar. Usá los valores de la configuración web de Firebase. Las credenciales de tu usuario y cualquier cuenta de servicio quedan fuera del repo y de las variables de Vite.
++
++Para una planilla pública de Google que exceda el límite de respuesta de Vercel, descargá el archivo y usá la carga de Excel.
++
++## Cómo se calculan los precios
++
++- En **Catálogo**, se guarda el costo de origen de cada proveedor y calidad. La columna **Precio +30%** usa costo × 1,30 para ARS y costo × cotización del proveedor × 1,30 para USD. Si la fila indica sin stock, el costo usado es 0. Si existen costo en USD y ARS, tiene prioridad el costo en USD.
++- En **Proveedores**, podés usar dólar oficial, blue, MEP, CCL, mayorista, cripto, tarjeta o un valor manual. Si falta la cotización para un costo en USD, el precio queda pendiente hasta configurar o actualizar el dólar.
++- En **Exportar módulos**, las calidades equivalentes conservan el mayor precio final. El Excel incluye todas las calidades y conserva un solo precio activo por modelo según la prioridad de exportación. Para módulos de costo ARS inferior a $10.000, el precio de exportación es $12.000 si tienen stock. Los precios del Excel se redondean hacia arriba a múltiplos de $5. Sus columnas son `nombre | categoria | subcategoria | precio | img | calidades`.
+diff --git a/api/cotizaciones.mjs b/api/cotizaciones.mjs
+new file mode 100644
+index 0000000..df3c55b
+--- /dev/null
++++ b/api/cotizaciones.mjs
+@@ -0,0 +1,5 @@
++import { endpoint } from "../src/remote.mjs";
++
++export function GET(request) {
++  return endpoint(request);
++}
+diff --git a/api/planilla.mjs b/api/planilla.mjs
+new file mode 100644
+index 0000000..df3c55b
+--- /dev/null
++++ b/api/planilla.mjs
+@@ -0,0 +1,5 @@
++import { endpoint } from "../src/remote.mjs";
++
++export function GET(request) {
++  return endpoint(request);
++}
+diff --git a/src/catalog.mjs b/src/catalog.mjs
+index 1b5ceb0..6e85379 100644
+--- a/src/catalog.mjs
++++ b/src/catalog.mjs
+@@ -110,7 +110,7 @@ function supplierCost(row) {
+   return { currency, value };
+ }
+ 
+-export function calculate(row, suppliers, rates, modules = true) {
++export function calculateCatalogPrice(row, suppliers, rates) {
+   const selected = supplierCost(row);
+   if (selected.value === 0) {
+     return { ...selected, costARS: 0, price: 0, rate: null };
+@@ -129,10 +129,16 @@ export function calculate(row, suppliers, rates, modules = true) {
+   }
+ 
+   const costARS = selected.value * (rate ?? 1);
+-  const price = modules && selected.currency === "ARS" && costARS < 10000
+-    ? 12000
+-    : costARS * 1.3;
++  return { ...selected, costARS, rate, price: costARS * 1.3 };
++}
+ 
++export function calculate(row, suppliers, rates, modules = true) {
++  const quote = calculateCatalogPrice(row, suppliers, rates);
++  if (!quote.price) return quote;
++
++  const price = modules && quote.currency === "ARS" && quote.costARS < 10000
++    ? 12000
++    : quote.price;
+   const units = price / 5;
+   const nearest = Math.round(units);
+   // Evita que un error de precisión suba un precio que ya es múltiplo de 5.
+@@ -141,7 +147,7 @@ export function calculate(row, suppliers, rates, modules = true) {
+     ? nearest
+     : Math.ceil(units);
+ 
+-  return { ...selected, costARS, rate, price: roundedUnits * 5 };
++  return { ...quote, price: roundedUnits * 5 };
+ }
+ 
+ export const locationKey = value => key(value).replaceAll(" ", "");
+diff --git a/src/lpNames.mjs b/src/lpNames.mjs
+index 6d01944..4b2d586 100644
+--- a/src/lpNames.mjs
++++ b/src/lpNames.mjs
+@@ -14,9 +14,9 @@ export function referenceNames(text) {
+   return [...new Set(names)];
+ }
+ 
+-export function loadReference() {
++export function loadReference(uid) {
+   try {
+-    const stored = JSON.parse(localStorage.getItem(storageKey));
++    const stored = JSON.parse(localStorage.getItem(storageKey + ":" + uid));
+ 
+     if (Array.isArray(stored?.names)) {
+       return {
+@@ -31,8 +31,8 @@ export function loadReference() {
+   return { names: [], decisions: {} };
+ }
+ 
+-export function saveReference(reference) {
+-  localStorage.setItem(storageKey, JSON.stringify(reference));
++export function saveReference(reference, uid) {
++  localStorage.setItem(storageKey + ":" + uid, JSON.stringify(reference));
+ }
+ 
+ function identity(name) {
+diff --git a/src/main.jsx b/src/main.jsx
+index 02e8c05..cdd3626 100644
+--- a/src/main.jsx
++++ b/src/main.jsx
+@@ -1,8 +1,8 @@
+ import React, { useEffect, useMemo, useState } from "react";
+ import { createRoot } from "react-dom/client";
+-import { buildExport, initialCatalog, key, locationKey, mergeCosts, money, quotes } from "./catalog.mjs";
++import { buildExport, calculateCatalogPrice, initialCatalog, key, locationKey, mergeCosts, money, noStock, quotes } from "./catalog.mjs";
+ import { downloadExport } from "./sheets.mjs";
+-import { connectFirebase, loadFirebaseSettings, localCatalog, saveFirebaseSettings, writeLocal } from "./persistence.mjs";
++import { connectFirebase, loadFirebaseSettings, localCatalog } from "./persistence.mjs";
+ import { fetchRates } from "./remote.mjs";
+ import Import from "./Import.jsx";
+ import ProductExport, { StoreBase } from "./ProductExport.jsx";
+@@ -82,7 +82,7 @@ function Empty({ onImport }) {
+   );
+ }
+ 
+-function Catalog({ catalog, onImport, onExport }) {
++function Catalog({ catalog, rates, onImport, onExport, onSuppliers }) {
+   const [search, setSearch] = useState("");
+   const [provider, setProvider] = useState("");
+   const [brand, setBrand] = useState("");
+@@ -92,12 +92,13 @@ function Catalog({ catalog, onImport, onExport }) {
+   const unique = new Set(catalog.costs.map(row => key(row.name))).size;
+   const providers = [...new Set(catalog.costs.map(row => row.provider))].sort(collate);
+   const availableBrands = [...new Set(catalog.costs.map(row => brandOf(row.name)))].sort(collate);
+-  const pending = catalog.costs.filter(row => !(row.usd > 0 || row.ars > 0)).length;
++  const unavailable = row => noStock(row.stock) || (row.usd ?? row.ars ?? 0) === 0;
++  const pending = catalog.costs.filter(unavailable).length;
+   const matches = catalog.costs.filter(row =>
+     (!provider || row.provider === provider) &&
+     (!brand || brandOf(row.name) === brand) &&
+     (!search || key(row.name + " " + row.quality + " " + row.provider).includes(key(search))) &&
+-    (mode === "all" || !(row.usd > 0 || row.ars > 0))
++    (mode === "all" || unavailable(row))
+   ).sort((a, b) => collate(a.name, b.name) || collate(a.provider, b.provider));
+ 
+   const perPage = 25;
+@@ -158,19 +159,34 @@ function Catalog({ catalog, onImport, onExport }) {
+           </div>
+           <div className="table-scroll">
+             <table>
+-              <thead><tr>{["Nombre", "Calidad", "Proveedor", "Costo ARS", "Costo USD", "Stock"]
++              <thead><tr>{["Nombre", "Calidad", "Proveedor", "Precio de costo", "Cálculo", "Precio +30%", "Stock"]
+                 .map(heading => <th key={heading}>{heading}</th>)}</tr></thead>
+               <tbody>
+-                {matches.slice((active - 1) * perPage, active * perPage).map((row, index) => (
+-                  <tr key={index}>
+-                    <td><strong>{row.name}</strong></td>
+-                    <td>{row.quality || "—"}</td>
+-                    <td>{row.provider}</td>
+-                    <td>{row.ars === null ? "—" : money.format(row.ars)}</td>
+-                    <td>{row.usd === null ? "—" : "USD " + dollars.format(row.usd)}</td>
+-                    <td>{row.stock || "—"}</td>
+-                  </tr>
+-                ))}
++                {matches.slice((active - 1) * perPage, active * perPage).map((row, index) => {
++                  const { currency, value, rate, price } = calculateCatalogPrice(row, catalog.suppliers, rates);
++                  const cost = currency === "USD" ? "USD " + dollars.format(value) : money.format(value);
++                  const rateLabel = quotes[catalog.suppliers[key(row.provider)]?.type];
++                  return (
++                    <tr key={index}>
++                      <td><strong>{row.name}</strong></td>
++                      <td>{row.quality || "—"}</td>
++                      <td>{row.provider}</td>
++                      <td className="catalog-cost">
++                        {cost}
++                        {currency === "USD" && row.ars > 0 && <small>ARS {money.format(row.ars)}</small>}
++                      </td>
++                      <td className="catalog-cost">
++                        {price === null ? (
++                          <button type="button" className="bare" onClick={onSuppliers}>Falta cotización</button>
++                        ) : (
++                          <>{cost}{rate !== null && <> × {money.format(rate)}{rateLabel && <small>Dólar {rateLabel}</small>}</>} × 1,30</>
++                        )}
++                      </td>
++                      <td className="catalog-cost"><strong>{price === null ? "—" : money.format(price)}</strong></td>
++                      <td>{row.stock || "—"}</td>
++                    </tr>
++                  );
++                })}
+               </tbody>
+             </table>
+             {!matches.length && <p className="none">Sin resultados para esos filtros.</p>}
+@@ -318,10 +334,10 @@ function moduleSubcategory(row) {
+ }
+ 
+ function Export({ catalog, rates, refresh, rateStatus, onSuppliers, notify,
+-  products, readProductBase, loadingBase }) {
++  products, readProductBase, loadingBase, uid }) {
+   const [subcategory, setSubcategory] = useState("");
+   const [busy, setBusy] = useState(false);
+-  const [reference, setReference] = useState(loadReference);
++  const [reference, setReference] = useState(() => loadReference(uid));
+ 
+   const category = "modulos";
+   const moduleRows = catalog.costs.filter(row => locationKey(row.category) === category);
+@@ -366,7 +382,7 @@ function Export({ catalog, rates, refresh, rateStatus, onSuppliers, notify,
+         ...next,
+         names: next.names.filter(name => !publishedNames.has(name) || reference.names.includes(name)),
+       };
+-      saveReference(manual);
++      saveReference(manual, uid);
+       setReference(manual);
+     } catch {
+       notify("No se pudo guardar la referencia de LP en este navegador.", true);
+@@ -467,76 +483,109 @@ function Export({ catalog, rates, refresh, rateStatus, onSuppliers, notify,
+   );
+ }
+ 
+-function FirebasePanel({ config, api, user, ready, onConfig, onLoad, notify }) {
+-  const [raw, setRaw] = useState(JSON.stringify(config || {}, null, 2));
+-  const [email, setEmail] = useState("");
+-  const [password, setPassword] = useState("");
++const firebaseConfig = {
++  apiKey: import.meta.env.VITE_FIREBASE_API_KEY,
++  authDomain: import.meta.env.VITE_FIREBASE_AUTH_DOMAIN,
++  projectId: import.meta.env.VITE_FIREBASE_PROJECT_ID,
++  appId: import.meta.env.VITE_FIREBASE_APP_ID,
++};
++const authConfig = Object.values(firebaseConfig).every(value => value?.trim())
++  ? firebaseConfig
++  : import.meta.env.DEV ? loadFirebaseSettings() : null;
++
++function SignIn({ api }) {
+   const [busy, setBusy] = useState(false);
++  const [message, setMessage] = useState("");
+ 
+   async function login(event) {
+     event.preventDefault();
++    const form = new FormData(event.currentTarget);
++    setMessage("");
+     setBusy(true);
+     try {
+-      await api.login(email, password);
+-      setPassword("");
++      await api.login(form.get("email").trim(), form.get("password"));
+     } catch (error) {
+-      notify(displayError(error), true);
++      setMessage(displayError(error));
+     } finally {
+       setBusy(false);
+     }
+   }
+ 
+   return (
+-    <div className="screen">
+-      <div className="page-title">
+-        <div>
+-          <span className="eyebrow">ALMACENAMIENTO</span>
+-          <h1>Firebase</h1>
+-          <p>Conectá el proyecto nuevo de LP Listas.</p>
+-        </div>
+-      </div>
+-      {config && (
+-        <section className="card stacked">
+-          <h2>{config.projectId}</h2>
+-          {user ? (
+-            <div className="toolbar">
+-              <span>{user.email}</span>
+-              <button disabled={!ready} className="secondary" onClick={onLoad}>Recargar catálogo</button>
+-              <button className="secondary" onClick={() => api.logout().catch(error => notify(displayError(error), true))}>Cerrar sesión</button>
+-            </div>
+-          ) : api ? (
+-            <form className="grid two" onSubmit={login}>
+-              <label>Correo<input type="email" value={email} required autoComplete="username" onChange={event => setEmail(event.target.value)} /></label>
+-              <label>Contraseña<input type="password" value={password} required autoComplete="current-password" onChange={event => setPassword(event.target.value)} /></label>
+-              <button disabled={busy}>{busy ? "Ingresando…" : "Iniciar sesión"}</button>
+-            </form>
+-          ) : <p>Conectando con Firebase…</p>}
+-        </section>
+-      )}
+-      <section className="card stacked">
+-        <h2>Configuración del proyecto web</h2>
+-        <p className="hint">En Firebase creá un proyecto separado, habilitá Firestore y Authentication con correo y contraseña, y publicá las reglas del ZIP. Usá el objeto público de configuración de la app web. El catálogo local queda en este navegador. Si Firebase está vacío, podés importarlo allí desde el Excel.</p>
+-        <label>
+-          Configuración Firebase en JSON
+-          <textarea value={raw} onChange={event => setRaw(event.target.value)} rows={7}
+-            spellCheck={false} placeholder='{"apiKey":"…","authDomain":"…","projectId":"…","appId":"…"}' />
+-        </label>
+-        <div className="toolbar">
+-          <button onClick={() => onConfig(raw)}>Guardar y conectar</button>
+-          {config && <button className="secondary" onClick={() => onConfig("")}>Usar modo local</button>}
++    <form className="stacked" onSubmit={login}>
++      <label>Correo<input name="email" type="email" required autoComplete="username" /></label>
++      <label>Contraseña<input name="password" type="password" required autoComplete="current-password" /></label>
++      {message && <p className="notice bad" role="alert">{message}</p>}
++      <button disabled={busy}>{busy ? "Ingresando…" : "Iniciar sesión"}</button>
++    </form>
++  );
++}
++
++function AccessScreen({ children }) {
++  return (
++    <main className="login-page">
++      <section className="card login-card" aria-labelledby="access-title">
++        <div className="card-heading">
++          <span className="logomark"><Icon name="layers" size={23} /></span>
++          <h1 id="access-title">LP Listas</h1>
+         </div>
++        {children}
+       </section>
+-    </div>
++    </main>
+   );
+ }
+ 
+ function App() {
++  const [session, setSession] = useState(null);
++  const [error, setError] = useState("");
++
++  useEffect(() => {
++    if (!authConfig) return;
++    let active = true;
++    let unsubscribe;
++
++    connectFirebase(authConfig).then(api => {
++      if (active) {
++        unsubscribe = api.subscribe(
++          user => setSession({ api, user }),
++          failure => setError(displayError(failure)),
++        );
++      }
++    }).catch(failure => {
++      if (active) setError(displayError(failure));
++    });
++
++    return () => {
++      active = false;
++      unsubscribe?.();
++    };
++  }, []);
++
++  if (session?.user && !error) {
++    return <Workspace key={session.user.uid} api={session.api} user={session.user} />;
++  }
++
++  return (
++    <AccessScreen>
++      {!authConfig ? (
++        <p className="login-message" role="alert">Falta configurar Firebase para habilitar el inicio de sesión.</p>
++      ) : error ? (
++        <p className="login-message" role="alert">{error}</p>
++      ) : session ? (
++        <SignIn api={session.api} />
++      ) : (
++        <p className="login-message" role="status">Comprobando la sesión…</p>
++      )}
++    </AccessScreen>
++  );
++}
++
++function Workspace({ api, user }) {
+   const [screen, setScreen] = useState("catalog");
+-  const [catalog, setCatalog] = useState(() => localCatalog(initialCatalog));
+-  const [config] = useState(loadFirebaseSettings);
+-  const [api, setApi] = useState(null);
+-  const [user, setUser] = useState(null);
+-  const [ready, setReady] = useState(!config);
++  const [catalog, setCatalog] = useState(null);
++  const [loadError, setLoadError] = useState("");
++  const [loadAttempt, setLoadAttempt] = useState(0);
++  const [legacy] = useState(() => localCatalog(null));
+   const [pending, setPending] = useState(false);
+   const [rates, setRates] = useState({});
+   const [rateStatus, setRateStatus] = useState({ loading: false, checkedAt: null, error: "" });
+@@ -545,12 +594,12 @@ function App() {
+   const [productsMode, setProductsMode] = useState(false);
+   const [productRecords, setProductRecords] = useState([]);
+   const [loadingBase, setLoadingBase] = useState(true);
+-  const [productDecisions, setProductDecisions] = useState(loadProductDecisions);
++  const [productDecisions, setProductDecisions] = useState(() => loadProductDecisions(user.uid));
+   const products = useMemo(() => displayProducts(productRecords), [productRecords]);
+ 
+   useEffect(() => {
+     let active = true;
+-    loadProducts().then(records => {
++    loadProducts(user.uid).then(records => {
+       if (active) setProductRecords(records);
+     }).catch(() => {
+       if (active) setMessage({ text: "No se pudo leer la base local de LP Computación.", error: true });
+@@ -558,7 +607,7 @@ function App() {
+       if (active) setLoadingBase(false);
+     });
+     return () => { active = false; };
+-  }, []);
++  }, [user.uid]);
+ 
+   async function readProductBase(file) {
+     setLoadingBase(true);
+@@ -566,7 +615,7 @@ function App() {
+       const snapshot = /\.json$/i.test(file.name)
+         ? parseProductSnapshot(await file.text())
+         : await readProductWorkbook(await file.arrayBuffer());
+-      setProductRecords(await importProductSnapshot(snapshot));
++      setProductRecords(await importProductSnapshot(snapshot, user.uid));
+       notify("Base de la tienda actualizada con " + snapshot.productos.length.toLocaleString("es-AR") + " productos del archivo.");
+     } catch (error) {
+       notify(error instanceof SyntaxError ? "El archivo tiene datos estructurados inválidos." : displayError(error), true);
+@@ -579,7 +628,7 @@ function App() {
+     const decisions = { ...productDecisions, [id]: decision };
+     setProductDecisions(decisions);
+     try {
+-      saveProductDecisions(decisions);
++      saveProductDecisions(decisions, user.uid);
+     } catch {
+       notify("La decisión se aplicó para esta sesión. El navegador no pudo guardarla.", true);
+     }
+@@ -603,57 +652,21 @@ function App() {
+ 
+   useEffect(() => { void refresh(); }, []);
+ 
+-  async function loadRemote(instance, uid) {
+-    setReady(false);
+-    try {
+-      setCatalog(await instance.load(uid) || initialCatalog);
+-      setReady(true);
+-    } catch (error) {
+-      notify(displayError(error), true);
+-    }
+-  }
+-
+   useEffect(() => {
+-    if (!config) return;
+-
+-    let disposed = false;
+-    let unsubscribe;
+-
+-    connectFirebase(config).then(instance => {
+-      if (disposed) return;
+-
+-      setApi(instance);
+-      unsubscribe = instance.subscribe(current => {
+-        setUser(current);
+-        if (current) {
+-          void loadRemote(instance, current.uid);
+-        } else {
+-          setCatalog(localCatalog(initialCatalog));
+-          setReady(false);
+-        }
+-      });
+-    }).catch(error => notify(displayError(error), true));
+-
+-    return () => {
+-      disposed = true;
+-      unsubscribe?.();
+-    };
+-  }, [config]);
++    let active = true;
++    api.load(user.uid).then(saved => {
++      if (active) setCatalog(saved || initialCatalog);
++    }).catch(error => {
++      if (active) setLoadError(displayError(error));
++    });
++    return () => { active = false; };
++  }, [api, user.uid, loadAttempt]);
+ 
+   async function persist(next, costsChanged) {
+-    if (pending) return false;
++    if (pending || !catalog) return false;
+     setPending(true);
+-
+     try {
+-      if (config) {
+-        if (!api || !user || !ready) throw new Error("Conectá Firebase e iniciá sesión antes de guardar.");
+-        setCatalog(await api.save(user.uid, next, catalog.revision, costsChanged));
+-      } else {
+-        const updated = { ...next, updatedAt: new Date().toISOString() };
+-        writeLocal(updated);
+-        setCatalog(updated);
+-      }
+-
++      setCatalog(await api.save(user.uid, next, catalog.revision, costsChanged));
+       notify(costsChanged ? "Costos guardados." : "Configuración guardada.");
+       return true;
+     } catch (error) {
+@@ -664,13 +677,28 @@ function App() {
+     }
+   }
+ 
+-  function onConfig(raw) {
+-    try {
+-      saveFirebaseSettings(raw);
+-      location.reload();
+-    } catch (error) {
+-      notify(displayError(error), true);
+-    }
++  function reloadCatalog() {
++    setCatalog(null);
++    setLoadError("");
++    setLoadAttempt(attempt => attempt + 1);
++  }
++
++  function logout() {
++    api.logout().catch(error => notify(displayError(error), true));
++  }
++
++  if (!catalog) {
++    return (
++      <AccessScreen>
++        <section className="stacked">
++          {loadError ? (
++            <><p role="alert">{loadError}</p><button onClick={reloadCatalog}>Reintentar</button></>
++          ) : <p role="status">Cargando catálogo…</p>}
++          <button className="secondary" onClick={logout}>Cerrar sesión</button>
++          {message && <p role="alert">{message.text}</p>}
++        </section>
++      </AccessScreen>
++    );
+   }
+ 
+   return (
+@@ -691,27 +719,20 @@ function App() {
+         <button className={"cloud-link " + (screen === "firebase" ? "active" : "")} onClick={() => setScreen("firebase")}>
+           <Icon name="cloud" />
+           <span>
+-            <strong>Firebase</strong>
+-            <small>{config ? user && ready ? "Conectado" : user ? "Sin catálogo cargado" : "Sesión pendiente" : "Modo local"}</small>
++            <strong>Mi cuenta</strong>
+           </span>
+           <Icon name="chevron" size={15} />
+         </button>
+       </aside>
+       <main>
+         <header className="topbar">
+-          <span>Área de trabajo <b>/</b> {menus.find(item => item[0] === screen)?.[2] || "Firebase"}</span>
+-          <span className="top-status"><i />{config ? user && ready ? "Firebase conectado" : "Firebase pendiente" : "Modo local"}</span>
++          <span>Área de trabajo <b>/</b> {menus.find(item => item[0] === screen)?.[2] || "Mi cuenta"}</span>
++          <span className="top-status"><i />Firebase conectado</span>
+         </header>
+ 
+-        {config && (!user || !ready) && screen !== "firebase" && (
+-          <div className="connection-banner">
+-            <button className="bare" onClick={() => setScreen("firebase")}>Abrir Firebase</button>{" "}
+-            para cargar y guardar el catálogo remoto.
+-          </div>
+-        )}
+-
+         {screen === "catalog" && (
+-          <Catalog catalog={catalog} onImport={() => openImport()} onExport={() => setScreen("export")} />
++          <Catalog catalog={catalog} rates={rates} onImport={() => openImport()}
++            onExport={() => setScreen("export")} onSuppliers={() => setScreen("suppliers")} />
+         )}
+         {screen === "import" && (
+           <Import productsMode={productsMode} pending={pending} onSave={async rows => {
+@@ -727,7 +748,7 @@ function App() {
+         {screen === "export" && (
+           <Export catalog={catalog} rates={rates} refresh={refresh} rateStatus={rateStatus}
+             onSuppliers={() => setScreen("suppliers")} notify={notify}
+-            products={products} readProductBase={readProductBase} loadingBase={loadingBase} />
++            products={products} readProductBase={readProductBase} loadingBase={loadingBase} uid={user.uid} />
+         )}
+         {screen === "product-export" && (
+           <ProductExport catalog={catalog} rates={rates} products={products}
+@@ -736,8 +757,21 @@ function App() {
+             onImport={() => openImport(true)} onSuppliers={() => setScreen("suppliers")} notify={notify} />
+         )}
+         {screen === "firebase" && (
+-          <FirebasePanel config={config} api={api} user={user} ready={ready} notify={notify}
+-            onConfig={onConfig} onLoad={() => loadRemote(api, user.uid)} />
++          <div className="screen">
++            <div className="page-title"><h1>Mi cuenta</h1></div>
++            <section className="card stacked">
++              <p>{user.email}</p>
++              <div className="toolbar">
++                <button className="secondary" disabled={pending} onClick={reloadCatalog}>Recargar catálogo</button>
++                <button className="secondary" disabled={pending} onClick={logout}>Cerrar sesión</button>
++              </div>
++              {!catalog.revision && legacy?.costs.length > 0 && (
++                <button disabled={pending} onClick={() => persist(legacy, true)}>
++                  Copiar los costos de este navegador a mi catálogo
++                </button>
++              )}
++            </section>
++          </div>
+         )}
+       </main>
+ 
+diff --git a/src/persistence.mjs b/src/persistence.mjs
+index 0a603dd..15e65a7 100644
+--- a/src/persistence.mjs
++++ b/src/persistence.mjs
+@@ -11,27 +11,6 @@ export function loadFirebaseSettings() {
+   }
+ }
+ 
+-export function saveFirebaseSettings(raw) {
+-  if (!raw.trim()) {
+-    localStorage.removeItem(firebaseKey);
+-    return;
+-  }
+-
+-  const { apiKey, projectId, appId, authDomain } = JSON.parse(raw);
+-  const fields = [apiKey, projectId, appId, authDomain];
+-
+-  if (!fields.every(item => typeof item === "string" && item.trim())) {
+-    throw new Error(
+-      "Pegá el objeto JSON con apiKey, projectId, appId y authDomain del nuevo proyecto."
+-    );
+-  }
+-
+-  localStorage.setItem(
+-    firebaseKey,
+-    JSON.stringify({ apiKey, projectId, appId, authDomain })
+-  );
+-}
+-
+ export function localCatalog(fallback) {
+   try {
+     const stored = JSON.parse(localStorage.getItem(localKey));
+@@ -41,10 +20,6 @@ export function localCatalog(fallback) {
+   }
+ }
+ 
+-export function writeLocal(catalog) {
+-  localStorage.setItem(localKey, JSON.stringify(catalog));
+-}
+-
+ export async function connectFirebase(config) {
+   const [{ initializeApp }, authModule, fs] = await Promise.all([
+     import("firebase/app"),
+@@ -60,7 +35,7 @@ export async function connectFirebase(config) {
+   const chunk = (uid, id) => fs.doc(db, "lpListas", uid, "costos", id);
+ 
+   return {
+-    subscribe: callback => authModule.onAuthStateChanged(auth, callback),
++    subscribe: (callback, onError) => authModule.onAuthStateChanged(auth, callback, onError),
+     login: (email, password) =>
+       authModule.signInWithEmailAndPassword(auth, email, password),
+     logout: () => authModule.signOut(auth),
+diff --git a/src/productReference.mjs b/src/productReference.mjs
+index 3f73ba7..e43e68d 100644
+--- a/src/productReference.mjs
++++ b/src/productReference.mjs
+@@ -140,17 +140,17 @@ async function useReferenceStore(mode, operate) {
+   }
+ }
+ 
+-export async function loadProducts() {
+-  return (await useReferenceStore("readonly", store => store.get("productos"))) ?? [];
++export async function loadProducts(uid) {
++  return (await useReferenceStore("readonly", store => store.get(uid))) ?? [];
+ }
+ 
+-export async function importProductSnapshot(snapshot) {
++export async function importProductSnapshot(snapshot, uid) {
+   let products;
+   await useReferenceStore("readwrite", store => {
+-    const request = store.get("productos");
++    const request = store.get(uid);
+     request.onsuccess = () => {
+       products = mergeProductSnapshot(request.result ?? [], snapshot);
+-      store.put(products, "productos");
++      store.put(products, uid);
+     };
+     return request;
+   });
+@@ -159,9 +159,9 @@ export async function importProductSnapshot(snapshot) {
+ 
+ const decisionsKey = "lp-listas-coincidencias-productos-v1";
+ 
+-export function loadProductDecisions() {
++export function loadProductDecisions(uid) {
+   try {
+-    const saved = JSON.parse(localStorage.getItem(decisionsKey));
++    const saved = JSON.parse(localStorage.getItem(decisionsKey + ":" + uid));
+     if (saved && typeof saved === "object" && !Array.isArray(saved)) return saved;
+   } catch {
+     return {};
+@@ -169,8 +169,8 @@ export function loadProductDecisions() {
+   return {};
+ }
+ 
+-export function saveProductDecisions(decisions) {
+-  localStorage.setItem(decisionsKey, JSON.stringify(decisions));
++export function saveProductDecisions(decisions, uid) {
++  localStorage.setItem(decisionsKey + ":" + uid, JSON.stringify(decisions));
+ }
+ 
+ export function displayProducts(reference) {
+diff --git a/src/style.css b/src/style.css
+index bd46a92..403d31f 100644
+--- a/src/style.css
++++ b/src/style.css
+@@ -98,3 +98,38 @@ td strong{font-weight:700}
+ @media(max-width:1050px){.layout{grid-template-columns:185px 1fr}.side{padding-inline:12px}.screen,.topbar{padding-inline:23px}.page-title{align-items:flex-start}.page-title .toolbar{justify-content:flex-end}}
+ @media(max-width:760px){.layout{display:block}.side{position:static;height:auto;padding:10px;display:grid;grid-template-columns:1fr auto;gap:8px}.side .identity{margin:0;min-height:43px}.side nav{grid-column:1/-1;grid-row:2;display:flex;overflow:auto}.side nav button{white-space:nowrap;font-size:13px;padding:8px;min-height:39px}.nav-dot{display:none}.side .cloud-link{margin:0;min-height:39px;align-self:center;padding:7px;grid-template-columns:auto auto}.cloud-link svg:last-child{display:none}.topbar{height:47px}.screen{padding:21px 13px 35px}.page-title{display:grid}.page-title .toolbar{justify-content:flex-start}.metrics,.three,.two{grid-template-columns:repeat(2,minmax(0,1fr))}.metric{min-height:79px;padding:9px}.metric-icon{width:34px;height:34px}.metric strong{font-size:21px}.metric span{font-size:11px}}
+ @media(max-width:460px){.two,.three{grid-template-columns:1fr}.metrics{gap:6px;grid-template-columns:repeat(3,minmax(0,1fr))}.metric-icon{display:none}.ratebar button{margin-left:0}.pagination{padding-inline:10px}.pagination div{gap:4px}.actions{align-items:flex-start;flex-direction:column}}
++
++.login-page {
++  display: grid;
++  min-height: 100dvh;
++  place-items: center;
++  padding: 20px;
++}
++
++.login-card {
++  width: min(100%, 420px);
++}
++
++.login-card .card-heading {
++  display: flex;
++  align-items: center;
++  gap: 12px;
++}
++
++.login-card h1 {
++  margin: 0;
++}
++
++.login-message {
++  padding: 0 20px 20px;
++}
++
++.catalog-cost {
++  white-space: nowrap;
++  font-variant-numeric: tabular-nums;
++}
++
++.catalog-cost small {
++  display: block;
++  color: var(--muted);
++}
+diff --git a/test/catalog.test.mjs b/test/catalog.test.mjs
+index 27a13a5..c2be4b2 100644
+--- a/test/catalog.test.mjs
++++ b/test/catalog.test.mjs
+@@ -1,7 +1,7 @@
+ import assert from "node:assert/strict";
+ import test from "node:test";
+ import ExcelJS from "exceljs";
+-import { calculate, buildExport, mergeCosts, qualityName } from "../src/catalog.mjs";
++import { calculate, calculateCatalogPrice, buildExport, mergeCosts, qualityName } from "../src/catalog.mjs";
+ import { createExport, lpHeaders, readWorkbook, parseSheets } from "../src/sheets.mjs";
+ import { endpoint, spreadsheetUrl } from "../src/remote.mjs";
+ 
+@@ -13,7 +13,7 @@ test("costos, límite ARS, preferencia USD y stock",()=>{
+   assert.equal(priced({ ars:9999 }),12000);
+   assert.equal(priced({ ars:10000 }),13000);
+   assert.equal(priced({ ars:6000 },false),7800);
+-  assert.equal(priced({ ars:42000,usd:5 }),10172.5);
++  assert.equal(priced({ ars:42000,usd:5 }),10175);
+   assert.equal(priced({ ars:42000,usd:0 }),0);
+   assert.equal(priced({ usd:40,stock:"SIN STOCK" }),0);
+   assert.equal(calculate({...base,usd:5},{},{},true).price,null);
+@@ -46,7 +46,7 @@ test("respeta todas las pestañas, separa modelos y registra sin stock en cero",
+   assert.equal(parsed.costs.length,6);
+   assert.equal(parsed.costs.filter(row=>row.ars===0).length,4);
+   assert.equal(parsed.costs.filter(row=>row.ars===15000).length,2);
+-  assert.equal(parsed.costs[0].quality,"UNIVERSAL MECÁNICO");
++  assert.equal(parsed.costs.find(row=>row.ars===0).quality,"UNIVERSAL MECÁNICO");
+ });
+ 
+ test("el enlace de Sheets exporta todo el libro y el proxy rechaza otros hosts",async()=>{
+@@ -60,3 +60,52 @@ test("el enlace de Sheets exporta todo el libro y el proxy rechaza otros hosts",
+   const denied=await endpoint(new Request("https://local/api/planilla?url=https://example.com/data.xlsx"),()=>assert.fail("No debe conectarse"));
+   assert.equal(denied.status,422);
+ });
++
++test("normaliza abreviaturas tanto en la calidad como dentro del nombre",()=>{
++  for (const alias of ["ORI","or","ori","OR.","ORIG.","Original"]) {
++    assert.equal(qualityName(alias + " / s/m"),"ORIGINAL SIN MARCO");
++  }
++  assert.equal(qualityName("c/m alta definicion"),"ALTA DEFINICIÓN CON MARCO");
++  assert.equal(qualityName("definicion"),"DEFINICIÓN");
++  assert.equal(qualityName("COR 123"),"123 COR");
++  const sheet={name:"Samsung",header:0,rows:[
++    ["Nombre","Calidad","Costo ARS","Stock"],
++    ["Samsung A03 OR. S/M","",18000,""],
++    ["Samsung A03","(sin marco ori)",16000,""],
++    ["Samsung A03 orig. S/M","",70000,"Sin stock"],
++    ["Samsung A03","or / c/m",17000,""],
++  ]};
++  const parsed=parseSheets([sheet],{selected:[sheet.name],headers:{},maps:{},provider:"Lista",category:"modulos",currency:"ARS",split:true});
++  assert.deepEqual(parsed.costs.map(row=>[row.name,row.quality,row.ars]),[
++    ["Módulo Samsung A03","ORIGINAL SIN MARCO",18000],
++    ["Módulo Samsung A03","ORIGINAL CON MARCO",17000],
++  ]);
++  assert.equal(mergeCosts(parsed.costs,[{...base,quality:"ORI S/M",ars:14000}]).find(row=>row.quality==="ORIGINAL SIN MARCO").ars,14000);
++});
++
++test("para calidades equivalentes conserva el mayor precio de exportación",()=>{
++  const rows=[
++    {...base, ars:9000},
++    {...base, provider:"Otro", usd:7, quality:"(sin marco OLED)"},
++  ];
++  const result=buildExport(rows,{otro:{type:"manual",manual:1300}},{},{category:"modulos",subcategory:"samsung"});
++  assert.equal(result.rows.length,1);
++  assert.equal(result.rows[0].costARS,9000);
++  assert.equal(result.rows[0].precio,12000);
++});
++
++test("el catálogo calcula el 30% para cada calidad y el Excel deja un solo precio activo", () => {
++  const rows = [
++    { ...base, ars:8000, quality:"OLED" },
++    { ...base, ars:18000, quality:"ORIGINAL" },
++    { ...base, usd:20, quality:"PREMIUM" },
++  ];
++  assert.deepEqual(rows.map(row => calculateCatalogPrice(row, settings, {}).price), [10400, 23400, 40690]);
++  assert.equal(calculateCatalogPrice(rows[2], settings, {}).rate, 1565);
++  assert.equal(calculateCatalogPrice(rows[2], { lista:{ type:"blue" } }, { blue:{ venta:1600 } }).price, 41600);
++  assert.equal(calculateCatalogPrice(rows[2], {}, {}).price, null);
++  assert.deepEqual(
++    buildExport(rows, settings, {}, { category:"modulos", subcategory:"samsung" }).rows.map(row => [row.calidades, row.precio]),
++    [["OLED", 12000], ["ORIGINAL", 0], ["PREMIUM", 0]],
++  );
++});
+diff --git a/vercel.json b/vercel.json
+new file mode 100644
+index 0000000..fe3516e
+--- /dev/null
++++ b/vercel.json
+@@ -0,0 +1,5 @@
++{
++  "framework": "vite",
++  "buildCommand": "npx vite build",
++  "outputDirectory": "dist"
++}
