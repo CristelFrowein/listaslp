@@ -1,0 +1,289 @@
+export const quotes = {
+  oficial: "Oficial",
+  blue: "Blue",
+  bolsa: "MEP",
+  contadoconliqui: "CCL",
+  mayorista: "Mayorista",
+  cripto: "Cripto",
+  tarjeta: "Tarjeta",
+  manual: "Manual",
+};
+
+export const initialCatalog = {
+  costs: [],
+  suppliers: { "comercial antartica": { type: "oficial", manual: "" } },
+  updatedAt: null,
+};
+
+export const money = new Intl.NumberFormat("es-AR", {
+  style: "currency",
+  currency: "ARS",
+  maximumFractionDigits: 2,
+});
+
+export const plain = value => String(value ?? "")
+  .trim()
+  .normalize("NFD")
+  .replace(/\p{M}/gu, "")
+  .toLowerCase();
+
+export const key = value => plain(value)
+  .replace(/\+/g, " plus ")
+  .replace(/[^a-z\d]+/g, " ")
+  .trim();
+
+export const productKey = value => plain(value)
+  .replace(/\+/g, " plus ")
+  .match(/\d+(?:[.,]\d+)?|[a-z]+/g)
+  ?.map(part => part.replace(",", "."))
+  .join(" ") ?? "";
+
+const clean = value => String(value ?? "").trim().replace(/\s+/g, " ");
+
+export const originalQuality = /\b(?:OR|ORI|ORIG|ORIGINAL)\b\.?/;
+export const frameQuality = /\b[CS]\s*[/.\-]\s*M(?:ARCO)?\b\.?/;
+
+export function qualityName(value) {
+  const normalized = plain(value).toUpperCase()
+    .replace(new RegExp(frameQuality.source, "g"), match =>
+      match.startsWith("C") ? "CON MARCO" : "SIN MARCO"
+    )
+    .replace(/\bWF\b/g, "CON MARCO")
+    .replace(/\bUNI(?:V)?\b/g, "UNIVERSAL")
+    .replace(new RegExp(originalQuality.source, "g"), "ORIGINAL")
+    .replace(/\bDEFINCION\b/g, "DEFINICION")
+    .replace(/\b(?:SIN CALIDAD ESPECIFICADA|CALIDAD NO ESPECIFICADA)\b/g, "");
+
+  const phrases = /\b(?:CON MARCO|SIN MARCO|CON HUELLA|SIN HUELLA|ALTA DEFINICION|SERVICE PACK|IC REMOVIBLE|PANTALLA (?:GRANDE|CHICA|COMPLETA))\b/g;
+  const parts = normalized.match(phrases) ?? [];
+  const words = normalized.replace(phrases, " ").match(/[A-Z0-9]+\+?/g) ?? [];
+  const order = [
+    "OLED", "AMOLED", "INCELL", "LCD", "UNIVERSAL", "ORIGINAL",
+    "PREMIUM", "MECANICO", "SERVICE PACK", "ALTA DEFINICION",
+  ];
+
+  const rank = item => {
+    if (item.endsWith(" MARCO")) return 100;
+    const index = order.indexOf(item);
+    return index === -1 ? 50 : index;
+  };
+
+  return [...new Set([...parts, ...words])]
+    .sort((a, b) => rank(a) - rank(b) || a.localeCompare(b, "es"))
+    .join(" ")
+    .replace(/\bMECANICO\b/g, "MECÁNICO")
+    .replace(/\bDEFINICION\b/g, "DEFINICIÓN");
+}
+
+export function amount(value, currency = "ARS") {
+  if (typeof value === "number") {
+    return Number.isFinite(value) && value >= 0 ? value : null;
+  }
+
+  let text = clean(value)
+    .replace(/^(?:USD|U\$S|US\$|ARS|AR\$|\$)\s*\$?\s*/i, "")
+    .replace(/\s/g, "");
+
+  if (!text || !/^\d[\d.,]*$/.test(text)) return null;
+
+  if (text.includes(",") && text.includes(".")) {
+    text = text.lastIndexOf(",") > text.lastIndexOf(".")
+      ? text.replaceAll(".", "").replace(",", ".")
+      : text.replaceAll(",", "");
+  } else if (currency === "ARS" && /^\d{1,3}(?:\.\d{3})+$/.test(text)) {
+    text = text.replaceAll(".", "");
+  } else {
+    text = text.replace(",", ".");
+  }
+
+  const number = Number(text);
+  return Number.isFinite(number) ? number : null;
+}
+
+export const noStock = stock =>
+  /^(?:sin stock\b|no disponible\b|agotado\b|no hay\b|0$|no$|false$|[❌✖✕×])/
+    .test(plain(stock));
+
+function supplierCost(row) {
+  const currency = row.usd != null ? "USD" : "ARS";
+  const value = noStock(row.stock) ? 0 : (row.usd ?? row.ars ?? 0);
+  return { currency, value };
+}
+
+export function calculate(row, suppliers, rates, modules = true) {
+  const selected = supplierCost(row);
+  if (selected.value === 0) {
+    return { ...selected, costARS: 0, price: 0, rate: null };
+  }
+
+  let rate = null;
+  if (selected.currency === "USD") {
+    const provider = suppliers[key(row.provider)];
+    rate = provider?.type === "manual"
+      ? Number(provider.manual)
+      : Number(rates[provider?.type]?.venta);
+
+    if (!(rate > 0 && Number.isFinite(rate))) {
+      return { ...selected, costARS: null, price: null, rate: null };
+    }
+  }
+
+  const costARS = selected.value * (rate ?? 1);
+  const price = modules && selected.currency === "ARS" && costARS < 10000
+    ? 12000
+    : costARS * 1.3;
+
+  const units = price / 5;
+  const nearest = Math.round(units);
+  // Evita que un error de precisión suba un precio que ya es múltiplo de 5.
+  const tolerance = Math.abs(units) * Number.EPSILON * 4;
+  const roundedUnits = Math.abs(units - nearest) <= tolerance
+    ? nearest
+    : Math.ceil(units);
+
+  return { ...selected, costARS, rate, price: roundedUnits * 5 };
+}
+
+export const locationKey = value => key(value).replaceAll(" ", "");
+
+function offerKey(row) {
+  return JSON.stringify([
+    key(row.provider),
+    productKey(row.name),
+    qualityName(row.quality),
+    locationKey(row.category),
+    locationKey(row.subcategory),
+  ]);
+}
+
+export function normalizeCosts(rows) {
+  const winners = new Map();
+  const positive = new Set();
+  const zeros = new Map();
+
+  for (const row of rows) {
+    const quality = qualityName(row.quality);
+    const { currency, value } = supplierCost(row);
+    const offer = offerKey({ ...row, quality });
+
+    if (!value) {
+      if (!zeros.has(offer) || (!zeros.get(offer).img && row.img)) {
+        zeros.set(offer, { ...row, quality });
+      }
+      continue;
+    }
+
+    positive.add(offer);
+    const id = JSON.stringify([offer, currency]);
+    const previous = winners.get(id);
+
+    if (!previous || value > supplierCost(previous).value) {
+      winners.set(id, { ...row, quality, img: row.img || previous?.img || "" });
+    } else if (!previous.img && row.img) {
+      previous.img = row.img;
+    }
+  }
+
+  const zeroCosts = [...zeros]
+    .filter(([offer]) => !positive.has(offer))
+    .map(([, row]) => row);
+
+  return [...winners.values(), ...zeroCosts];
+}
+
+export function mergeCosts(current, incoming) {
+  const replaced = new Set(incoming.map(offerKey));
+  const images = new Map(
+    current.filter(row => row.img).map(row => [offerKey(row), row.img])
+  );
+
+  return normalizeCosts([
+    ...current.filter(row => !replaced.has(offerKey(row))),
+    ...incoming.map(row => ({
+      ...row,
+      img: row.img || images.get(offerKey(row)) || "",
+    })),
+  ]);
+}
+
+const modulePricePriority = [
+  /\boled\b/,
+  /\boriginal\b/,
+  /\balta definicion\b/,
+  /\bpremium\b/,
+];
+
+function modulePriceRank(quality) {
+  if (!quality) return modulePricePriority.length + 1;
+  const rank = modulePricePriority.findIndex(pattern => pattern.test(plain(quality)));
+  return rank === -1 ? modulePricePriority.length : rank;
+}
+
+export function buildExport(rows, suppliers, rates, destination) {
+  const modules = locationKey(destination.category) === "modulos";
+  const winners = new Map();
+  const missing = new Set();
+
+  for (const row of rows) {
+    const { price, costARS } = calculate(row, suppliers, rates, modules);
+    if (price === null) {
+      missing.add(row.provider);
+      continue;
+    }
+
+    const quality = modules ? qualityName(row.quality) : "";
+    const id = JSON.stringify([productKey(row.name), quality]);
+    const previous = winners.get(id);
+
+    const replacesPrevious = !previous || (modules
+      ? price > previous.precio || (price === previous.precio && costARS > previous.costARS)
+      : costARS > previous.costARS || (costARS === previous.costARS && price > previous.precio));
+
+    if (replacesPrevious) {
+      winners.set(id, {
+        nombre: row.name,
+        categoria: destination.category,
+        subcategoria: destination.subcategory,
+        precio: price,
+        costARS,
+        img: row.img || previous?.img || "",
+        calidades: quality,
+        provider: row.provider,
+      });
+    } else if (!previous.img && row.img) {
+      previous.img = row.img;
+    }
+  }
+
+  const compareRows = (a, b) =>
+    a.nombre.localeCompare(b.nombre, "es", { numeric: true }) ||
+    b.precio - a.precio ||
+    a.calidades.localeCompare(b.calidades, "es");
+
+  const sorted = [...winners.values()].sort(compareRows);
+  const names = new Map();
+  const pricedRows = new Map();
+  for (const row of sorted) {
+    const id = productKey(row.nombre);
+    if (!names.has(id)) names.set(id, row.nombre);
+    row.nombre = names.get(id);
+
+    if (modules) {
+      const rank = modulePriceRank(row.calidades);
+      const selected = pricedRows.get(id);
+      if (!selected || rank < selected.rank ||
+          (rank === selected.rank && row.precio > selected.row.precio)) {
+        pricedRows.set(id, { row, rank });
+      }
+    }
+  }
+
+  if (modules) {
+    for (const row of sorted) {
+      if (pricedRows.get(productKey(row.nombre)).row !== row) row.precio = 0;
+    }
+    sorted.sort(compareRows);
+  }
+
+  return { rows: sorted, missing: [...missing].sort(), discarded: rows.length - sorted.length };
+}
