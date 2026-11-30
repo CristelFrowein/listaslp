@@ -11,27 +11,6 @@ export function loadFirebaseSettings() {
   }
 }
 
-export function saveFirebaseSettings(raw) {
-  if (!raw.trim()) {
-    localStorage.removeItem(firebaseKey);
-    return;
-  }
-
-  const { apiKey, projectId, appId, authDomain } = JSON.parse(raw);
-  const fields = [apiKey, projectId, appId, authDomain];
-
-  if (!fields.every(item => typeof item === "string" && item.trim())) {
-    throw new Error(
-      "Pegá el objeto JSON con apiKey, projectId, appId y authDomain del nuevo proyecto."
-    );
-  }
-
-  localStorage.setItem(
-    firebaseKey,
-    JSON.stringify({ apiKey, projectId, appId, authDomain })
-  );
-}
-
 export function localCatalog(fallback) {
   try {
     const stored = JSON.parse(localStorage.getItem(localKey));
@@ -39,10 +18,6 @@ export function localCatalog(fallback) {
   } catch {
     return fallback;
   }
-}
-
-export function writeLocal(catalog) {
-  localStorage.setItem(localKey, JSON.stringify(catalog));
 }
 
 export async function connectFirebase(config) {
@@ -60,7 +35,7 @@ export async function connectFirebase(config) {
   const chunk = (uid, id) => fs.doc(db, "lpListas", uid, "costos", id);
 
   return {
-    subscribe: callback => authModule.onAuthStateChanged(auth, callback),
+    subscribe: (callback, onError) => authModule.onAuthStateChanged(auth, callback, onError),
     login: (email, password) =>
       authModule.signInWithEmailAndPassword(auth, email, password),
     logout: () => authModule.signOut(auth),

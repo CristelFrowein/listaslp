@@ -1,8 +1,8 @@
 import React, { useEffect, useMemo, useState } from "react";
 import { createRoot } from "react-dom/client";
-import { buildExport, initialCatalog, key, locationKey, mergeCosts, money, quotes } from "./catalog.mjs";
+import { buildExport, calculateCatalogPrice, initialCatalog, key, locationKey, mergeCosts, money, noStock, quotes } from "./catalog.mjs";
 import { downloadExport } from "./sheets.mjs";
-import { connectFirebase, loadFirebaseSettings, localCatalog, saveFirebaseSettings, writeLocal } from "./persistence.mjs";
+import { connectFirebase, loadFirebaseSettings, localCatalog } from "./persistence.mjs";
 import { fetchRates } from "./remote.mjs";
 import Import from "./Import.jsx";
 import ProductExport, { StoreBase } from "./ProductExport.jsx";
@@ -82,7 +82,7 @@ function Empty({ onImport }) {
   );
 }
 
-function Catalog({ catalog, onImport, onExport }) {
+function Catalog({ catalog, rates, onImport, onExport, onSuppliers }) {
   const [search, setSearch] = useState("");
   const [provider, setProvider] = useState("");
   const [brand, setBrand] = useState("");
@@ -92,12 +92,13 @@ function Catalog({ catalog, onImport, onExport }) {
   const unique = new Set(catalog.costs.map(row => key(row.name))).size;
   const providers = [...new Set(catalog.costs.map(row => row.provider))].sort(collate);
   const availableBrands = [...new Set(catalog.costs.map(row => brandOf(row.name)))].sort(collate);
-  const pending = catalog.costs.filter(row => !(row.usd > 0 || row.ars > 0)).length;
+  const unavailable = row => noStock(row.stock) || (row.usd ?? row.ars ?? 0) === 0;
+  const pending = catalog.costs.filter(unavailable).length;
   const matches = catalog.costs.filter(row =>
     (!provider || row.provider === provider) &&
     (!brand || brandOf(row.name) === brand) &&
     (!search || key(row.name + " " + row.quality + " " + row.provider).includes(key(search))) &&
-    (mode === "all" || !(row.usd > 0 || row.ars > 0))
+    (mode === "all" || unavailable(row))
   ).sort((a, b) => collate(a.name, b.name) || collate(a.provider, b.provider));
 
   const perPage = 25;
@@ -158,19 +159,34 @@ function Catalog({ catalog, onImport, onExport }) {
           </div>
           <div className="table-scroll">
             <table>
-              <thead><tr>{["Nombre", "Calidad", "Proveedor", "Costo ARS", "Costo USD", "Stock"]
+              <thead><tr>{["Nombre", "Calidad", "Proveedor", "Precio de costo", "Cálculo", "Precio +30%", "Stock"]
                 .map(heading => <th key={heading}>{heading}</th>)}</tr></thead>
               <tbody>
-                {matches.slice((active - 1) * perPage, active * perPage).map((row, index) => (
-                  <tr key={index}>
-                    <td><strong>{row.name}</strong></td>
-                    <td>{row.quality || "—"}</td>
-                    <td>{row.provider}</td>
-                    <td>{row.ars === null ? "—" : money.format(row.ars)}</td>
-                    <td>{row.usd === null ? "—" : "USD " + dollars.format(row.usd)}</td>
-                    <td>{row.stock || "—"}</td>
-                  </tr>
-                ))}
+                {matches.slice((active - 1) * perPage, active * perPage).map((row, index) => {
+                  const { currency, value, rate, price } = calculateCatalogPrice(row, catalog.suppliers, rates);
+                  const cost = currency === "USD" ? "USD " + dollars.format(value) : money.format(value);
+                  const rateLabel = quotes[catalog.suppliers[key(row.provider)]?.type];
+                  return (
+                    <tr key={index}>
+                      <td><strong>{row.name}</strong></td>
+                      <td>{row.quality || "—"}</td>
+                      <td>{row.provider}</td>
+                      <td className="catalog-cost">
+                        {cost}
+                        {currency === "USD" && row.ars > 0 && <small>ARS {money.format(row.ars)}</small>}
+                      </td>
+                      <td className="catalog-cost">
+                        {price === null ? (
+                          <button type="button" className="bare" onClick={onSuppliers}>Falta cotización</button>
+                        ) : (
+                          <>{cost}{rate !== null && <> × {money.format(rate)}{rateLabel && <small>Dólar {rateLabel}</small>}</>} × 1,30</>
+                        )}
+                      </td>
+                      <td className="catalog-cost"><strong>{price === null ? "—" : money.format(price)}</strong></td>
+                      <td>{row.stock || "—"}</td>
+                    </tr>
+                  );
+                })}
               </tbody>
             </table>
             {!matches.length && <p className="none">Sin resultados para esos filtros.</p>}
@@ -318,10 +334,10 @@ function moduleSubcategory(row) {
 }
 
 function Export({ catalog, rates, refresh, rateStatus, onSuppliers, notify,
-  products, readProductBase, loadingBase }) {
+  products, readProductBase, loadingBase, uid }) {
   const [subcategory, setSubcategory] = useState("");
   const [busy, setBusy] = useState(false);
-  const [reference, setReference] = useState(loadReference);
+  const [reference, setReference] = useState(() => loadReference(uid));
 
   const category = "modulos";
   const moduleRows = catalog.costs.filter(row => locationKey(row.category) === category);
@@ -366,7 +382,7 @@ function Export({ catalog, rates, refresh, rateStatus, onSuppliers, notify,
         ...next,
         names: next.names.filter(name => !publishedNames.has(name) || reference.names.includes(name)),
       };
-      saveReference(manual);
+      saveReference(manual, uid);
       setReference(manual);
     } catch {
       notify("No se pudo guardar la referencia de LP en este navegador.", true);
@@ -467,76 +483,109 @@ function Export({ catalog, rates, refresh, rateStatus, onSuppliers, notify,
   );
 }
 
-function FirebasePanel({ config, api, user, ready, onConfig, onLoad, notify }) {
-  const [raw, setRaw] = useState(JSON.stringify(config || {}, null, 2));
-  const [email, setEmail] = useState("");
-  const [password, setPassword] = useState("");
+const firebaseConfig = {
+  apiKey: import.meta.env.VITE_FIREBASE_API_KEY,
+  authDomain: import.meta.env.VITE_FIREBASE_AUTH_DOMAIN,
+  projectId: import.meta.env.VITE_FIREBASE_PROJECT_ID,
+  appId: import.meta.env.VITE_FIREBASE_APP_ID,
+};
+const authConfig = Object.values(firebaseConfig).every(value => value?.trim())
+  ? firebaseConfig
+  : import.meta.env.DEV ? loadFirebaseSettings() : null;
+
+function SignIn({ api }) {
   const [busy, setBusy] = useState(false);
+  const [message, setMessage] = useState("");
 
   async function login(event) {
     event.preventDefault();
+    const form = new FormData(event.currentTarget);
+    setMessage("");
     setBusy(true);
     try {
-      await api.login(email, password);
-      setPassword("");
+      await api.login(form.get("email").trim(), form.get("password"));
     } catch (error) {
-      notify(displayError(error), true);
+      setMessage(displayError(error));
     } finally {
       setBusy(false);
     }
   }
 
   return (
-    <div className="screen">
-      <div className="page-title">
-        <div>
-          <span className="eyebrow">ALMACENAMIENTO</span>
-          <h1>Firebase</h1>
-          <p>Conectá el proyecto nuevo de LP Listas.</p>
+    <form className="stacked" onSubmit={login}>
+      <label>Correo<input name="email" type="email" required autoComplete="username" /></label>
+      <label>Contraseña<input name="password" type="password" required autoComplete="current-password" /></label>
+      {message && <p className="notice bad" role="alert">{message}</p>}
+      <button disabled={busy}>{busy ? "Ingresando…" : "Iniciar sesión"}</button>
+    </form>
+  );
+}
+
+function AccessScreen({ children }) {
+  return (
+    <main className="login-page">
+      <section className="card login-card" aria-labelledby="access-title">
+        <div className="card-heading">
+          <span className="logomark"><Icon name="layers" size={23} /></span>
+          <h1 id="access-title">LP Listas</h1>
         </div>
-      </div>
-      {config && (
-        <section className="card stacked">
-          <h2>{config.projectId}</h2>
-          {user ? (
-            <div className="toolbar">
-              <span>{user.email}</span>
-              <button disabled={!ready} className="secondary" onClick={onLoad}>Recargar catálogo</button>
-              <button className="secondary" onClick={() => api.logout().catch(error => notify(displayError(error), true))}>Cerrar sesión</button>
-            </div>
-          ) : api ? (
-            <form className="grid two" onSubmit={login}>
-              <label>Correo<input type="email" value={email} required autoComplete="username" onChange={event => setEmail(event.target.value)} /></label>
-              <label>Contraseña<input type="password" value={password} required autoComplete="current-password" onChange={event => setPassword(event.target.value)} /></label>
-              <button disabled={busy}>{busy ? "Ingresando…" : "Iniciar sesión"}</button>
-            </form>
-          ) : <p>Conectando con Firebase…</p>}
-        </section>
-      )}
-      <section className="card stacked">
-        <h2>Configuración del proyecto web</h2>
-        <p className="hint">En Firebase creá un proyecto separado, habilitá Firestore y Authentication con correo y contraseña, y publicá las reglas del ZIP. Usá el objeto público de configuración de la app web. El catálogo local queda en este navegador. Si Firebase está vacío, podés importarlo allí desde el Excel.</p>
-        <label>
-          Configuración Firebase en JSON
-          <textarea value={raw} onChange={event => setRaw(event.target.value)} rows={7}
-            spellCheck={false} placeholder='{"apiKey":"…","authDomain":"…","projectId":"…","appId":"…"}' />
-        </label>
-        <div className="toolbar">
-          <button onClick={() => onConfig(raw)}>Guardar y conectar</button>
-          {config && <button className="secondary" onClick={() => onConfig("")}>Usar modo local</button>}
-        </div>
+        {children}
       </section>
-    </div>
+    </main>
   );
 }
 
 function App() {
+  const [session, setSession] = useState(null);
+  const [error, setError] = useState("");
+
+  useEffect(() => {
+    if (!authConfig) return;
+    let active = true;
+    let unsubscribe;
+
+    connectFirebase(authConfig).then(api => {
+      if (active) {
+        unsubscribe = api.subscribe(
+          user => setSession({ api, user }),
+          failure => setError(displayError(failure)),
+        );
+      }
+    }).catch(failure => {
+      if (active) setError(displayError(failure));
+    });
+
+    return () => {
+      active = false;
+      unsubscribe?.();
+    };
+  }, []);
+
+  if (session?.user && !error) {
+    return <Workspace key={session.user.uid} api={session.api} user={session.user} />;
+  }
+
+  return (
+    <AccessScreen>
+      {!authConfig ? (
+        <p className="login-message" role="alert">Falta configurar Firebase para habilitar el inicio de sesión.</p>
+      ) : error ? (
+        <p className="login-message" role="alert">{error}</p>
+      ) : session ? (
+        <SignIn api={session.api} />
+      ) : (
+        <p className="login-message" role="status">Comprobando la sesión…</p>
+      )}
+    </AccessScreen>
+  );
+}
+
+function Workspace({ api, user }) {
   const [screen, setScreen] = useState("catalog");
-  const [catalog, setCatalog] = useState(() => localCatalog(initialCatalog));
-  const [config] = useState(loadFirebaseSettings);
-  const [api, setApi] = useState(null);
-  const [user, setUser] = useState(null);
-  const [ready, setReady] = useState(!config);
+  const [catalog, setCatalog] = useState(null);
+  const [loadError, setLoadError] = useState("");
+  const [loadAttempt, setLoadAttempt] = useState(0);
+  const [legacy] = useState(() => localCatalog(null));
   const [pending, setPending] = useState(false);
   const [rates, setRates] = useState({});
   const [rateStatus, setRateStatus] = useState({ loading: false, checkedAt: null, error: "" });
@@ -545,12 +594,12 @@ function App() {
   const [productsMode, setProductsMode] = useState(false);
   const [productRecords, setProductRecords] = useState([]);
   const [loadingBase, setLoadingBase] = useState(true);
-  const [productDecisions, setProductDecisions] = useState(loadProductDecisions);
+  const [productDecisions, setProductDecisions] = useState(() => loadProductDecisions(user.uid));
   const products = useMemo(() => displayProducts(productRecords), [productRecords]);
 
   useEffect(() => {
     let active = true;
-    loadProducts().then(records => {
+    loadProducts(user.uid).then(records => {
       if (active) setProductRecords(records);
     }).catch(() => {
       if (active) setMessage({ text: "No se pudo leer la base local de LP Computación.", error: true });
@@ -558,7 +607,7 @@ function App() {
       if (active) setLoadingBase(false);
     });
     return () => { active = false; };
-  }, []);
+  }, [user.uid]);
 
   async function readProductBase(file) {
     setLoadingBase(true);
@@ -566,7 +615,7 @@ function App() {
       const snapshot = /\.json$/i.test(file.name)
         ? parseProductSnapshot(await file.text())
         : await readProductWorkbook(await file.arrayBuffer());
-      setProductRecords(await importProductSnapshot(snapshot));
+      setProductRecords(await importProductSnapshot(snapshot, user.uid));
       notify("Base de la tienda actualizada con " + snapshot.productos.length.toLocaleString("es-AR") + " productos del archivo.");
     } catch (error) {
       notify(error instanceof SyntaxError ? "El archivo tiene datos estructurados inválidos." : displayError(error), true);
@@ -579,7 +628,7 @@ function App() {
     const decisions = { ...productDecisions, [id]: decision };
     setProductDecisions(decisions);
     try {
-      saveProductDecisions(decisions);
+      saveProductDecisions(decisions, user.uid);
     } catch {
       notify("La decisión se aplicó para esta sesión. El navegador no pudo guardarla.", true);
     }
@@ -603,57 +652,21 @@ function App() {
 
   useEffect(() => { void refresh(); }, []);
 
-  async function loadRemote(instance, uid) {
-    setReady(false);
-    try {
-      setCatalog(await instance.load(uid) || initialCatalog);
-      setReady(true);
-    } catch (error) {
-      notify(displayError(error), true);
-    }
-  }
-
   useEffect(() => {
-    if (!config) return;
-
-    let disposed = false;
-    let unsubscribe;
-
-    connectFirebase(config).then(instance => {
-      if (disposed) return;
-
-      setApi(instance);
-      unsubscribe = instance.subscribe(current => {
-        setUser(current);
-        if (current) {
-          void loadRemote(instance, current.uid);
-        } else {
-          setCatalog(localCatalog(initialCatalog));
-          setReady(false);
-        }
-      });
-    }).catch(error => notify(displayError(error), true));
-
-    return () => {
-      disposed = true;
-      unsubscribe?.();
-    };
-  }, [config]);
+    let active = true;
+    api.load(user.uid).then(saved => {
+      if (active) setCatalog(saved || initialCatalog);
+    }).catch(error => {
+      if (active) setLoadError(displayError(error));
+    });
+    return () => { active = false; };
+  }, [api, user.uid, loadAttempt]);
 
   async function persist(next, costsChanged) {
-    if (pending) return false;
+    if (pending || !catalog) return false;
     setPending(true);
-
     try {
-      if (config) {
-        if (!api || !user || !ready) throw new Error("Conectá Firebase e iniciá sesión antes de guardar.");
-        setCatalog(await api.save(user.uid, next, catalog.revision, costsChanged));
-      } else {
-        const updated = { ...next, updatedAt: new Date().toISOString() };
-        writeLocal(updated);
-        setCatalog(updated);
-      }
-
+      setCatalog(await api.save(user.uid, next, catalog.revision, costsChanged));
       notify(costsChanged ? "Costos guardados." : "Configuración guardada.");
       return true;
     } catch (error) {
@@ -664,13 +677,28 @@ function App() {
     }
   }
 
-  function onConfig(raw) {
-    try {
-      saveFirebaseSettings(raw);
-      location.reload();
-    } catch (error) {
-      notify(displayError(error), true);
-    }
+  function reloadCatalog() {
+    setCatalog(null);
+    setLoadError("");
+    setLoadAttempt(attempt => attempt + 1);
+  }
+
+  function logout() {
+    api.logout().catch(error => notify(displayError(error), true));
+  }
+
+  if (!catalog) {
+    return (
+      <AccessScreen>
+        <section className="stacked">
+          {loadError ? (
+            <><p role="alert">{loadError}</p><button onClick={reloadCatalog}>Reintentar</button></>
+          ) : <p role="status">Cargando catálogo…</p>}
+          <button className="secondary" onClick={logout}>Cerrar sesión</button>
+          {message && <p role="alert">{message.text}</p>}
+        </section>
+      </AccessScreen>
+    );
   }
 
   return (
@@ -691,27 +719,20 @@ function App() {
         <button className={"cloud-link " + (screen === "firebase" ? "active" : "")} onClick={() => setScreen("firebase")}>
           <Icon name="cloud" />
           <span>
-            <strong>Firebase</strong>
-            <small>{config ? user && ready ? "Conectado" : user ? "Sin catálogo cargado" : "Sesión pendiente" : "Modo local"}</small>
+            <strong>Mi cuenta</strong>
           </span>
           <Icon name="chevron" size={15} />
         </button>
       </aside>
       <main>
         <header className="topbar">
-          <span>Área de trabajo <b>/</b> {menus.find(item => item[0] === screen)?.[2] || "Firebase"}</span>
-          <span className="top-status"><i />{config ? user && ready ? "Firebase conectado" : "Firebase pendiente" : "Modo local"}</span>
+          <span>Área de trabajo <b>/</b> {menus.find(item => item[0] === screen)?.[2] || "Mi cuenta"}</span>
+          <span className="top-status"><i />Firebase conectado</span>
         </header>
 
-        {config && (!user || !ready) && screen !== "firebase" && (
-          <div className="connection-banner">
-            <button className="bare" onClick={() => setScreen("firebase")}>Abrir Firebase</button>{" "}
-            para cargar y guardar el catálogo remoto.
-          </div>
-        )}
-
         {screen === "catalog" && (
-          <Catalog catalog={catalog} onImport={() => openImport()} onExport={() => setScreen("export")} />
+          <Catalog catalog={catalog} rates={rates} onImport={() => openImport()}
+            onExport={() => setScreen("export")} onSuppliers={() => setScreen("suppliers")} />
         )}
         {screen === "import" && (
           <Import productsMode={productsMode} pending={pending} onSave={async rows => {
@@ -727,7 +748,7 @@ function App() {
         {screen === "export" && (
           <Export catalog={catalog} rates={rates} refresh={refresh} rateStatus={rateStatus}
             onSuppliers={() => setScreen("suppliers")} notify={notify}
-            products={products} readProductBase={readProductBase} loadingBase={loadingBase} />
+            products={products} readProductBase={readProductBase} loadingBase={loadingBase} uid={user.uid} />
         )}
         {screen === "product-export" && (
           <ProductExport catalog={catalog} rates={rates} products={products}
@@ -736,8 +757,21 @@ function App() {
             onImport={() => openImport(true)} onSuppliers={() => setScreen("suppliers")} notify={notify} />
         )}
         {screen === "firebase" && (
-          <FirebasePanel config={config} api={api} user={user} ready={ready} notify={notify}
-            onConfig={onConfig} onLoad={() => loadRemote(api, user.uid)} />
+          <div className="screen">
+            <div className="page-title"><h1>Mi cuenta</h1></div>
+            <section className="card stacked">
+              <p>{user.email}</p>
+              <div className="toolbar">
+                <button className="secondary" disabled={pending} onClick={reloadCatalog}>Recargar catálogo</button>
+                <button className="secondary" disabled={pending} onClick={logout}>Cerrar sesión</button>
+              </div>
+              {!catalog.revision && legacy?.costs.length > 0 && (
+                <button disabled={pending} onClick={() => persist(legacy, true)}>
+                  Copiar los costos de este navegador a mi catálogo
+                </button>
+              )}
+            </section>
+          </div>
         )}
       </main>
 

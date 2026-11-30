@@ -14,9 +14,9 @@ export function referenceNames(text) {
   return [...new Set(names)];
 }
 
-export function loadReference() {
+export function loadReference(uid) {
   try {
-    const stored = JSON.parse(localStorage.getItem(storageKey));
+    const stored = JSON.parse(localStorage.getItem(storageKey + ":" + uid));
 
     if (Array.isArray(stored?.names)) {
       return {
@@ -31,8 +31,8 @@ export function loadReference() {
   return { names: [], decisions: {} };
 }
 
-export function saveReference(reference) {
-  localStorage.setItem(storageKey, JSON.stringify(reference));
+export function saveReference(reference, uid) {
+  localStorage.setItem(storageKey + ":" + uid, JSON.stringify(reference));
 }
 
 function identity(name) {

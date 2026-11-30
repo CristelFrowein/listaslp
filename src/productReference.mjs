@@ -140,17 +140,17 @@ async function useReferenceStore(mode, operate) {
   }
 }
 
-export async function loadProducts() {
-  return (await useReferenceStore("readonly", store => store.get("productos"))) ?? [];
+export async function loadProducts(uid) {
+  return (await useReferenceStore("readonly", store => store.get(uid))) ?? [];
 }
 
-export async function importProductSnapshot(snapshot) {
+export async function importProductSnapshot(snapshot, uid) {
   let products;
   await useReferenceStore("readwrite", store => {
-    const request = store.get("productos");
+    const request = store.get(uid);
     request.onsuccess = () => {
       products = mergeProductSnapshot(request.result ?? [], snapshot);
-      store.put(products, "productos");
+      store.put(products, uid);
     };
     return request;
   });
@@ -159,9 +159,9 @@ export async function importProductSnapshot(snapshot) {
 
 const decisionsKey = "lp-listas-coincidencias-productos-v1";
 
-export function loadProductDecisions() {
+export function loadProductDecisions(uid) {
   try {
-    const saved = JSON.parse(localStorage.getItem(decisionsKey));
+    const saved = JSON.parse(localStorage.getItem(decisionsKey + ":" + uid));
     if (saved && typeof saved === "object" && !Array.isArray(saved)) return saved;
   } catch {
     return {};
@@ -169,8 +169,8 @@ export function loadProductDecisions() {
   return {};
 }
 
-export function saveProductDecisions(decisions) {
-  localStorage.setItem(decisionsKey, JSON.stringify(decisions));
+export function saveProductDecisions(decisions, uid) {
+  localStorage.setItem(decisionsKey + ":" + uid, JSON.stringify(decisions));
 }
 
 export function displayProducts(reference) {

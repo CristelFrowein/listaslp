@@ -110,7 +110,7 @@ function supplierCost(row) {
   return { currency, value };
 }
 
-export function calculate(row, suppliers, rates, modules = true) {
+export function calculateCatalogPrice(row, suppliers, rates) {
   const selected = supplierCost(row);
   if (selected.value === 0) {
     return { ...selected, costARS: 0, price: 0, rate: null };
@@ -129,10 +129,16 @@ export function calculate(row, suppliers, rates, modules = true) {
   }
 
   const costARS = selected.value * (rate ?? 1);
-  const price = modules && selected.currency === "ARS" && costARS < 10000
-    ? 12000
-    : costARS * 1.3;
+  return { ...selected, costARS, rate, price: costARS * 1.3 };
+}
 
+export function calculate(row, suppliers, rates, modules = true) {
+  const quote = calculateCatalogPrice(row, suppliers, rates);
+  if (!quote.price) return quote;
+
+  const price = modules && quote.currency === "ARS" && quote.costARS < 10000
+    ? 12000
+    : quote.price;
   const units = price / 5;
   const nearest = Math.round(units);
   // Evita que un error de precisión suba un precio que ya es múltiplo de 5.
@@ -141,7 +147,7 @@ export function calculate(row, suppliers, rates, modules = true) {
     ? nearest
     : Math.ceil(units);
 
-  return { ...selected, costARS, rate, price: roundedUnits * 5 };
+  return { ...quote, price: roundedUnits * 5 };
 }
 
 export const locationKey = value => key(value).replaceAll(" ", "");
