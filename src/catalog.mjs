@@ -21,6 +21,31 @@ export const money = new Intl.NumberFormat("es-AR", {
   maximumFractionDigits: 2,
 });
 
+const relativeTime = new Intl.RelativeTimeFormat("es-AR");
+const priceAgeUnits = [
+  [365 * 24 * 60, "year", "un año"],
+  [30 * 24 * 60, "month", "un mes"],
+  [7 * 24 * 60, "week", "una semana"],
+  [24 * 60, "day", "un día"],
+  [60, "hour", "una hora"],
+];
+
+export function formatPriceAge(updatedAt, now = Date.now()) {
+  const timestamp = Date.parse(updatedAt);
+  if (!Number.isFinite(timestamp)) return null;
+
+  const minutes = Math.floor((now - timestamp) / 60_000);
+  if (minutes < 1) return "recién";
+
+  for (const [unitMinutes, unit, singular] of priceAgeUnits) {
+    if (minutes < unitMinutes) continue;
+    const elapsed = Math.floor(minutes / unitMinutes);
+    return elapsed === 1 ? `hace ${singular}` : relativeTime.format(-elapsed, unit);
+  }
+
+  return `hace ${minutes} min`;
+}
+
 export const plain = value => String(value ?? "")
   .trim()
   .normalize("NFD")
@@ -224,7 +249,7 @@ function sameQualityWithMissingColor(saved, incoming) {
     clean(saved.replace(moduleColor, "")) === clean(incoming.replace(moduleColor, ""));
 }
 
-export function mergeCosts(current, incoming) {
+export function mergeCosts(current, incoming, updatedAt = new Date().toISOString()) {
   const models = new Map();
   const providerLabels = new Map();
   const images = new Map();
@@ -276,6 +301,11 @@ export function mergeCosts(current, incoming) {
     if (target) {
       const targetOffer = offerKey(target);
       replaced.add(targetOffer);
+      const { currency, value } = supplierCost(row);
+      const previous = matches.find(saved =>
+        offerKey(saved) === targetOffer && supplierCost(saved).currency === currency
+      );
+      const samePrice = previous && supplierCost(previous).value === value;
 
       return {
         ...row,
@@ -285,6 +315,7 @@ export function mergeCosts(current, incoming) {
         category: target.category,
         subcategory: target.subcategory || row.subcategory,
         img: row.img || images.get(targetOffer) || "",
+        priceUpdatedAt: samePrice ? previous.priceUpdatedAt ?? null : updatedAt,
       };
     }
 
@@ -294,6 +325,7 @@ export function mergeCosts(current, incoming) {
       provider,
       name: names.length === 1 ? names[0] : row.name,
       img: row.img || images.get(incomingOffer) || "",
+      priceUpdatedAt: updatedAt,
     };
   });
 

@@ -1,13 +1,49 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import ExcelJS from "exceljs";
-import { calculate, calculateCatalogPrice, buildExport, mergeCosts, qualityName } from "../src/catalog.mjs";
+import { calculate, calculateCatalogPrice, buildExport, formatPriceAge, mergeCosts, qualityName } from "../src/catalog.mjs";
 import { createExport, lpHeaders, readWorkbook, parseSheets } from "../src/sheets.mjs";
 import { endpoint, spreadsheetUrl } from "../src/remote.mjs";
 
 const base = { provider:"Lista", name:"Módulo Samsung A03", quality:"OLED sin marco", ars:null, usd:null, stock:"", category:"modulos", subcategory:"", img:"" };
 const settings = { lista:{ type:"manual",manual:1565 } };
 const priced = (input,modules=true) => calculate({ ...base,...input },settings,{},modules).price;
+
+test("la fecha del precio se conserva al reimportar el mismo costo", () => {
+  const first = "2026-11-18T12:00:00.000Z";
+  const second = "2026-12-02T12:00:00.000Z";
+  const row = { ...base, ars: 20000 };
+  const saved = mergeCosts([], [row], first);
+  const reimported = { ...row, name: "Samsung A03", quality: "S/M OLED", img: "nueva.webp" };
+
+  assert.equal(saved[0].priceUpdatedAt, first);
+  assert.equal(mergeCosts(saved, [reimported], second)[0].priceUpdatedAt, first);
+  assert.equal(mergeCosts([row], [reimported], second)[0].priceUpdatedAt, null);
+  assert.equal(mergeCosts(saved, [{ ...row, ars: 21000 }], second)[0].priceUpdatedAt, second);
+  assert.equal(mergeCosts(saved, [{ ...row, stock: "Sin stock" }], second)[0].priceUpdatedAt, second);
+  assert.equal(mergeCosts(saved, [{ ...row, usd: 20000 }], second)[0].priceUpdatedAt, second);
+
+  const twoCurrencies = mergeCosts([], [row, { ...row, usd: 10 }], first);
+  const updated = mergeCosts(twoCurrencies, [{ ...row, usd: 10 }], second);
+  assert.equal(updated[0].priceUpdatedAt, first);
+});
+
+test("el catálogo expresa la antigüedad del precio en español", () => {
+  const date = "2026-11-18T12:00:00.000Z";
+  const minute = 60_000;
+  const day = 24 * 60;
+  const age = minutes => formatPriceAge(date, Date.parse(date) + minutes * minute);
+
+  assert.equal(formatPriceAge(null), null);
+  assert.equal(age(0), "recién");
+  assert.equal(age(15), "hace 15 min");
+  assert.equal(age(60), "hace una hora");
+  assert.equal(age(2 * day), "hace 2 días");
+  assert.equal(age(7 * day), "hace una semana");
+  assert.equal(age(14 * day), "hace 2 semanas");
+  assert.equal(age(30 * day), "hace un mes");
+});
+
 test("costos, límite ARS, preferencia USD y stock",()=>{
   assert.equal(priced({ ars:0 }),0);
   assert.equal(priced({ ars:9999 }),12000);

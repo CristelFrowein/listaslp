@@ -2,7 +2,7 @@ import lpListasLogo from "./assets/lp-listas.svg";
 import React, { useEffect, useMemo, useState } from "react";
 import { createRoot } from "react-dom/client";
 import {
-  buildExport, calculateCatalogPrice, initialCatalog, key, locationKey,
+  buildExport, calculateCatalogPrice, formatPriceAge, initialCatalog, key, locationKey,
   mergeCosts, money, noStock, quotes, removeCosts,
 } from "./catalog.mjs";
 import { downloadExport } from "./sheets.mjs";
@@ -94,6 +94,12 @@ function Catalog({ catalog, rates, onImport, onExport, onSuppliers, onDelete, sa
   const [page, setPage] = useState(1);
   const [mode, setMode] = useState("all");
   const [selection, setSelection] = useState(() => new Set());
+  const [now, setNow] = useState(Date.now);
+
+  useEffect(() => {
+    const interval = window.setInterval(() => setNow(Date.now()), 60_000);
+    return () => window.clearInterval(interval);
+  }, []);
 
   const unique = new Set(catalog.costs.map(row => key(row.name))).size;
   const providers = [...new Set(catalog.costs.map(row => row.provider))].sort(collate);
@@ -223,6 +229,7 @@ function Catalog({ catalog, rates, onImport, onExport, onSuppliers, onDelete, sa
                 {matches.slice((active - 1) * perPage, active * perPage).map((row, index) => {
                   const { currency, value, rate, price } = calculateCatalogPrice(row, catalog.suppliers, rates);
                   const cost = currency === "USD" ? "USD " + dollars.format(value) : money.format(value);
+                  const priceAge = formatPriceAge(row.priceUpdatedAt, now);
                   const rateLabel = quotes[catalog.suppliers[key(row.provider)]?.type];
                   return (
                     <tr key={index}>
@@ -242,6 +249,13 @@ function Catalog({ catalog, rates, onImport, onExport, onSuppliers, onDelete, sa
                       <td className="catalog-cost">
                         {cost}
                         {currency === "USD" && row.ars > 0 && <small>ARS {money.format(row.ars)}</small>}
+                        <small>
+                          {priceAge ? (
+                            <time dateTime={row.priceUpdatedAt} title={readDate(row.priceUpdatedAt)}>
+                              Actualizado {priceAge}
+                            </time>
+                          ) : "Fecha sin registrar"}
+                        </small>
                       </td>
                       <td className="catalog-cost">
                         {price === null ? (

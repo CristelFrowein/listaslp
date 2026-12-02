@@ -1,0 +1,190 @@
+diff --git a/src/catalog.mjs b/src/catalog.mjs
+index 656b9da..dd6e72c 100644
+--- a/src/catalog.mjs
++++ b/src/catalog.mjs
+@@ -21,6 +21,31 @@ export const money = new Intl.NumberFormat("es-AR", {
+   maximumFractionDigits: 2,
+ });
+ 
++const relativeTime = new Intl.RelativeTimeFormat("es-AR");
++const priceAgeUnits = [
++  [365 * 24 * 60, "year", "un año"],
++  [30 * 24 * 60, "month", "un mes"],
++  [7 * 24 * 60, "week", "una semana"],
++  [24 * 60, "day", "un día"],
++  [60, "hour", "una hora"],
++];
++
++export function formatPriceAge(updatedAt, now = Date.now()) {
++  const timestamp = Date.parse(updatedAt);
++  if (!Number.isFinite(timestamp)) return null;
++
++  const minutes = Math.floor((now - timestamp) / 60_000);
++  if (minutes < 1) return "recién";
++
++  for (const [unitMinutes, unit, singular] of priceAgeUnits) {
++    if (minutes < unitMinutes) continue;
++    const elapsed = Math.floor(minutes / unitMinutes);
++    return elapsed === 1 ? `hace ${singular}` : relativeTime.format(-elapsed, unit);
++  }
++
++  return `hace ${minutes} min`;
++}
++
+ export const plain = value => String(value ?? "")
+   .trim()
+   .normalize("NFD")
+@@ -224,7 +249,7 @@ function sameQualityWithMissingColor(saved, incoming) {
+     clean(saved.replace(moduleColor, "")) === clean(incoming.replace(moduleColor, ""));
+ }
+ 
+-export function mergeCosts(current, incoming) {
++export function mergeCosts(current, incoming, updatedAt = new Date().toISOString()) {
+   const models = new Map();
+   const providerLabels = new Map();
+   const images = new Map();
+@@ -276,6 +301,11 @@ export function mergeCosts(current, incoming) {
+     if (target) {
+       const targetOffer = offerKey(target);
+       replaced.add(targetOffer);
++      const { currency, value } = supplierCost(row);
++      const previous = matches.find(saved =>
++        offerKey(saved) === targetOffer && supplierCost(saved).currency === currency
++      );
++      const samePrice = previous && supplierCost(previous).value === value;
+ 
+       return {
+         ...row,
+@@ -285,6 +315,7 @@ export function mergeCosts(current, incoming) {
+         category: target.category,
+         subcategory: target.subcategory || row.subcategory,
+         img: row.img || images.get(targetOffer) || "",
++        priceUpdatedAt: samePrice ? previous.priceUpdatedAt ?? null : updatedAt,
+       };
+     }
+ 
+@@ -294,6 +325,7 @@ export function mergeCosts(current, incoming) {
+       provider,
+       name: names.length === 1 ? names[0] : row.name,
+       img: row.img || images.get(incomingOffer) || "",
++      priceUpdatedAt: updatedAt,
+     };
+   });
+ 
+@@ -393,4 +425,4 @@ export function removeCosts(current, selected) {
+ 
+   const selectedKeys = new Set(selected.map(rowKey));
+   return current.filter(row => !selectedKeys.has(rowKey(row)));
+-}
+\ No newline at end of file
++}
+diff --git a/src/main.jsx b/src/main.jsx
+index c8ec0d2..c8cf095 100644
+--- a/src/main.jsx
++++ b/src/main.jsx
+@@ -2,7 +2,7 @@ import lpListasLogo from "./assets/lp-listas.svg";
+ import React, { useEffect, useMemo, useState } from "react";
+ import { createRoot } from "react-dom/client";
+ import {
+-  buildExport, calculateCatalogPrice, initialCatalog, key, locationKey,
++  buildExport, calculateCatalogPrice, formatPriceAge, initialCatalog, key, locationKey,
+   mergeCosts, money, noStock, quotes, removeCosts,
+ } from "./catalog.mjs";
+ import { downloadExport } from "./sheets.mjs";
+@@ -94,6 +94,12 @@ function Catalog({ catalog, rates, onImport, onExport, onSuppliers, onDelete, sa
+   const [page, setPage] = useState(1);
+   const [mode, setMode] = useState("all");
+   const [selection, setSelection] = useState(() => new Set());
++  const [now, setNow] = useState(Date.now);
++
++  useEffect(() => {
++    const interval = window.setInterval(() => setNow(Date.now()), 60_000);
++    return () => window.clearInterval(interval);
++  }, []);
+ 
+   const unique = new Set(catalog.costs.map(row => key(row.name))).size;
+   const providers = [...new Set(catalog.costs.map(row => row.provider))].sort(collate);
+@@ -223,6 +229,7 @@ function Catalog({ catalog, rates, onImport, onExport, onSuppliers, onDelete, sa
+                 {matches.slice((active - 1) * perPage, active * perPage).map((row, index) => {
+                   const { currency, value, rate, price } = calculateCatalogPrice(row, catalog.suppliers, rates);
+                   const cost = currency === "USD" ? "USD " + dollars.format(value) : money.format(value);
++                  const priceAge = formatPriceAge(row.priceUpdatedAt, now);
+                   const rateLabel = quotes[catalog.suppliers[key(row.provider)]?.type];
+                   return (
+                     <tr key={index}>
+@@ -242,6 +249,13 @@ function Catalog({ catalog, rates, onImport, onExport, onSuppliers, onDelete, sa
+                       <td className="catalog-cost">
+                         {cost}
+                         {currency === "USD" && row.ars > 0 && <small>ARS {money.format(row.ars)}</small>}
++                        <small>
++                          {priceAge ? (
++                            <time dateTime={row.priceUpdatedAt} title={readDate(row.priceUpdatedAt)}>
++                              Actualizado {priceAge}
++                            </time>
++                          ) : "Fecha sin registrar"}
++                        </small>
+                       </td>
+                       <td className="catalog-cost">
+                         {price === null ? (
+@@ -907,4 +921,4 @@ function Workspace({ api, user, themeToggle }) {
+   );
+ }
+ 
+-createRoot(document.getElementById("root")).render(<App />);
+\ No newline at end of file
++createRoot(document.getElementById("root")).render(<App />);
+diff --git a/test/catalog.test.mjs b/test/catalog.test.mjs
+index c2be4b2..a58a2bd 100644
+--- a/test/catalog.test.mjs
++++ b/test/catalog.test.mjs
+@@ -1,13 +1,49 @@
+ import assert from "node:assert/strict";
+ import test from "node:test";
+ import ExcelJS from "exceljs";
+-import { calculate, calculateCatalogPrice, buildExport, mergeCosts, qualityName } from "../src/catalog.mjs";
++import { calculate, calculateCatalogPrice, buildExport, formatPriceAge, mergeCosts, qualityName } from "../src/catalog.mjs";
+ import { createExport, lpHeaders, readWorkbook, parseSheets } from "../src/sheets.mjs";
+ import { endpoint, spreadsheetUrl } from "../src/remote.mjs";
+ 
+ const base = { provider:"Lista", name:"Módulo Samsung A03", quality:"OLED sin marco", ars:null, usd:null, stock:"", category:"modulos", subcategory:"", img:"" };
+ const settings = { lista:{ type:"manual",manual:1565 } };
+ const priced = (input,modules=true) => calculate({ ...base,...input },settings,{},modules).price;
++
++test("la fecha del precio se conserva al reimportar el mismo costo", () => {
++  const first = "2026-11-18T12:00:00.000Z";
++  const second = "2026-12-02T12:00:00.000Z";
++  const row = { ...base, ars: 20000 };
++  const saved = mergeCosts([], [row], first);
++  const reimported = { ...row, name: "Samsung A03", quality: "S/M OLED", img: "nueva.webp" };
++
++  assert.equal(saved[0].priceUpdatedAt, first);
++  assert.equal(mergeCosts(saved, [reimported], second)[0].priceUpdatedAt, first);
++  assert.equal(mergeCosts([row], [reimported], second)[0].priceUpdatedAt, null);
++  assert.equal(mergeCosts(saved, [{ ...row, ars: 21000 }], second)[0].priceUpdatedAt, second);
++  assert.equal(mergeCosts(saved, [{ ...row, stock: "Sin stock" }], second)[0].priceUpdatedAt, second);
++  assert.equal(mergeCosts(saved, [{ ...row, usd: 20000 }], second)[0].priceUpdatedAt, second);
++
++  const twoCurrencies = mergeCosts([], [row, { ...row, usd: 10 }], first);
++  const updated = mergeCosts(twoCurrencies, [{ ...row, usd: 10 }], second);
++  assert.equal(updated[0].priceUpdatedAt, first);
++});
++
++test("el catálogo expresa la antigüedad del precio en español", () => {
++  const date = "2026-11-18T12:00:00.000Z";
++  const minute = 60_000;
++  const day = 24 * 60;
++  const age = minutes => formatPriceAge(date, Date.parse(date) + minutes * minute);
++
++  assert.equal(formatPriceAge(null), null);
++  assert.equal(age(0), "recién");
++  assert.equal(age(15), "hace 15 min");
++  assert.equal(age(60), "hace una hora");
++  assert.equal(age(2 * day), "hace 2 días");
++  assert.equal(age(7 * day), "hace una semana");
++  assert.equal(age(14 * day), "hace 2 semanas");
++  assert.equal(age(30 * day), "hace un mes");
++});
++
+ test("costos, límite ARS, preferencia USD y stock",()=>{
+   assert.equal(priced({ ars:0 }),0);
+   assert.equal(priced({ ars:9999 }),12000);
