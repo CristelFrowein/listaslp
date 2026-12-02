@@ -229,7 +229,9 @@ function Catalog({ catalog, rates, onImport, onExport, onSuppliers, onDelete, sa
                 {matches.slice((active - 1) * perPage, active * perPage).map((row, index) => {
                   const { currency, value, rate, price } = calculateCatalogPrice(row, catalog.suppliers, rates);
                   const cost = currency === "USD" ? "USD " + dollars.format(value) : money.format(value);
-                  const priceAge = formatPriceAge(row.priceUpdatedAt, now);
+                  const lastPriceChange = formatPriceAge(row.priceUpdatedAt, now);
+                  const priceDate = lastPriceChange ? row.priceUpdatedAt : row.priceImportedAt;
+                  const priceAge = lastPriceChange || formatPriceAge(priceDate, now);
                   const rateLabel = quotes[catalog.suppliers[key(row.provider)]?.type];
                   return (
                     <tr key={index}>
@@ -251,8 +253,8 @@ function Catalog({ catalog, rates, onImport, onExport, onSuppliers, onDelete, sa
                         {currency === "USD" && row.ars > 0 && <small>ARS {money.format(row.ars)}</small>}
                         <small>
                           {priceAge ? (
-                            <time dateTime={row.priceUpdatedAt} title={readDate(row.priceUpdatedAt)}>
-                              Actualizado {priceAge}
+                            <time dateTime={priceDate} title={readDate(priceDate)}>
+                              {lastPriceChange ? "Actualizado" : "Importado"} {priceAge}
                             </time>
                           ) : "Fecha sin registrar"}
                         </small>

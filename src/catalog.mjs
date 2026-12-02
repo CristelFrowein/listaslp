@@ -249,7 +249,7 @@ function sameQualityWithMissingColor(saved, incoming) {
     clean(saved.replace(moduleColor, "")) === clean(incoming.replace(moduleColor, ""));
 }
 
-export function mergeCosts(current, incoming, updatedAt = new Date().toISOString()) {
+export function mergeCosts(current, incoming, priceImportedAt = new Date().toISOString()) {
   const models = new Map();
   const providerLabels = new Map();
   const images = new Map();
@@ -305,7 +305,8 @@ export function mergeCosts(current, incoming, updatedAt = new Date().toISOString
       const previous = matches.find(saved =>
         offerKey(saved) === targetOffer && supplierCost(saved).currency === currency
       );
-      const samePrice = previous && supplierCost(previous).value === value;
+      const samePrice = previous && supplierCost(previous).value === value &&
+        (currency === "ARS" || (previous.ars || 0) === (row.ars || 0));
 
       return {
         ...row,
@@ -315,7 +316,8 @@ export function mergeCosts(current, incoming, updatedAt = new Date().toISOString
         category: target.category,
         subcategory: target.subcategory || row.subcategory,
         img: row.img || images.get(targetOffer) || "",
-        priceUpdatedAt: samePrice ? previous.priceUpdatedAt ?? null : updatedAt,
+        priceUpdatedAt: samePrice ? previous.priceUpdatedAt ?? null : priceImportedAt,
+        priceImportedAt,
       };
     }
 
@@ -325,7 +327,8 @@ export function mergeCosts(current, incoming, updatedAt = new Date().toISOString
       provider,
       name: names.length === 1 ? names[0] : row.name,
       img: row.img || images.get(incomingOffer) || "",
-      priceUpdatedAt: updatedAt,
+      priceUpdatedAt: priceImportedAt,
+      priceImportedAt,
     };
   });
 

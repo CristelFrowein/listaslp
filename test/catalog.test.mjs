@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import ExcelJS from "exceljs";
-import { calculate, calculateCatalogPrice, buildExport, formatPriceAge, mergeCosts, qualityName } from "../src/catalog.mjs";
+import { calculate, calculateCatalogPrice, buildExport, formatPriceAge, mergeCosts, normalizeCosts, qualityName } from "../src/catalog.mjs";
 import { createExport, lpHeaders, readWorkbook, parseSheets } from "../src/sheets.mjs";
 import { endpoint, spreadsheetUrl } from "../src/remote.mjs";
 
@@ -26,6 +26,31 @@ test("la fecha del precio se conserva al reimportar el mismo costo", () => {
   const twoCurrencies = mergeCosts([], [row, { ...row, usd: 10 }], first);
   const updated = mergeCosts(twoCurrencies, [{ ...row, usd: 10 }], second);
   assert.equal(updated[0].priceUpdatedAt, first);
+});
+
+test("una lista importada registra la fecha aun cuando el costo anterior no tenía historial", () => {
+  const first = "2026-11-30T12:00:00.000Z";
+  const second = "2026-12-01T12:00:00.000Z";
+  const row = { ...base, provider: "Mundo Cell", usd: 10, ars: 15000 };
+  const other = { ...row, provider: "Otro" };
+  const imported = mergeCosts([row, other], [row], first);
+  const reloaded = normalizeCosts(JSON.parse(JSON.stringify(imported)));
+  const confirmed = reloaded.find(item => item.provider === "Mundo Cell");
+  assert.equal(confirmed.priceUpdatedAt, null);
+  assert.equal(confirmed.priceImportedAt, first);
+  assert.equal(reloaded.find(item => item.provider === "Otro").priceImportedAt, undefined);
+
+  const sheet = { name: "Samsung", header: 0, rows: [
+    ["Nombre", "Calidad", "Costo USD", "Costo ARS"],
+    [row.name, row.quality, row.usd, 16000],
+  ] };
+  const { costs } = parseSheets([sheet], {
+    selected: [sheet.name], headers: {}, maps: {}, provider: "Mundo Cell", category: "modulos",
+  });
+  const updated = mergeCosts(reloaded, costs, second).find(item => item.provider === "Mundo Cell");
+  assert.equal(updated.usd, 10);
+  assert.equal(updated.ars, 16000);
+  assert.equal(updated.priceUpdatedAt, second);
 });
 
 test("el catálogo expresa la antigüedad del precio en español", () => {
